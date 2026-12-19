@@ -1,0 +1,6 @@
+fn inspect_values(data: [i32]) !io {
+    data.trace()
+        .map(x => x * 2)
+        .trace()
+        .sum()
+}

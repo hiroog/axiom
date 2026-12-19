@@ -7,3 +7,6 @@ my_program.py
 /positive
 /positive-gcc
 /positive.c
+/positive-omp
+/positive-omp.c
+/positive-report

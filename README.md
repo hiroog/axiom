@@ -1,4 +1,4 @@
-# Axiom 0.9 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.10 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,22 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 連続整数の合計からループを消す（Python版）
+
+```axiom
+fn triangular(n: i32) -> int {
+    range(1, n + 1).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run triangular.ax
+python axiom.py check range_shared.ax --ir
+python axiom.py build range_shared.ax
+```
+
+最初の結果は `500000000500000000`。範囲の全要素を作らず、両端と件数から直接計算します。[変換の条件と比較結果](docs/ranges.md)
 
 ## let で処理を分けて書く
 

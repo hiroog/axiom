@@ -3,8 +3,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 import re
 
+from ranges import Bound, RANGE, endpoint
+
 HEADER = re.compile(r"""
-    fn\s+[A-Za-z_]\w*\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*\[\s*i32\s*\]\s*\)
+    fn\s+[A-Za-z_]\w*\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*i32\s*\]|i32)\s*\)
     \s*(?:->\s*(?P<result>int|i32|\[\s*i32\s*\]))?\s*(?P<io>!io)?\s*
     \{\s*
 """, re.VERBOSE | re.ASCII)
@@ -79,6 +81,7 @@ class Value:
     inputs: tuple[int, ...] = ()
     stage: Stage | None = None
     count: int = 0
+    bounds: tuple[Bound, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,10 @@ class Graph:
     values: tuple[Value, ...]
     names: tuple[tuple[str, int], ...]
     result: int
+
+    @property
+    def scalar(self):
+        return self.values[0].dtype == 'i32'
 
     def live(self):
         # Every dependency precedes its users. A trace is observable even if
@@ -100,6 +107,8 @@ class Graph:
         return keep
 
     def optimize(self):
+        if self.scalar:
+            return self
         # Collapse an unbranched live graph to the existing backend IR.
         keep = self.live()
         current = self.result
@@ -119,6 +128,10 @@ class Graph:
         return self
 
     def strategy(self, mode):
+        if self.scalar:
+            if mode not in ('auto', 'staged'):
+                raise ValueError('range sums support auto or staged')
+            return 'closed-form' if mode == 'auto' else 'staged'
         if mode not in ('auto', 'staged', 'fused'):
             raise ValueError('multiple operations require auto, staged or fused')
         if mode == 'staged':
@@ -137,6 +150,8 @@ class Graph:
         rows = []
         for i, node in enumerate(self.values):
             args = [f'%{idx}' for idx in node.inputs]
+            if node.bounds:
+                args = [bound.render('%0') for bound in node.bounds]
             if node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
             if node.kind == 'take':
@@ -155,7 +170,8 @@ def parse_ir(source):
     header = HEADER.match(source)
     if not header:
         raise ValueError('expected fn f(xs: [i32]) { xs... }')
-    nodes = [Value('input', '[i32]')]
+    scalar = header['input'] == 'i32'
+    nodes = [Value('input', 'i32' if scalar else '[i32]')]
     names = {header['arg']: 0}
     pos = header.end()
 
@@ -177,11 +193,17 @@ def parse_ir(source):
             if name in names or name == 'let':
                 raise ValueError(f'duplicate or reserved name: {name}')
             pos = binding.end()
-        ident = IDENT.match(source, pos)
-        if not ident:
-            raise ValueError(f'expected an expression at character {pos+1}')
-        current = resolve(ident[0].strip())
-        pos = ident.end()
+        if scalar and (match := RANGE.match(source, pos)):
+            bounds = tuple(endpoint(part, resolve) for part in match.groups())
+            inputs = (0,) if any(b.dynamic for b in bounds) else ()
+            current = append(Value('range', '[int]', inputs, bounds=bounds))
+            pos = match.end()
+        else:
+            ident = IDENT.match(source, pos)
+            if not ident:
+                raise ValueError(f'expected an expression at character {pos+1}')
+            current = resolve(ident[0].strip())
+            pos = ident.end()
         while source.startswith('.', pos):
             dtype = nodes[current].dtype
             if not dtype.startswith('['):
@@ -207,6 +229,8 @@ def parse_ir(source):
                     stage = Stage(kind, op, int(digits))
                 else:
                     raise ValueError(f'unknown or malformed operation at character {pos+1}')
+                if scalar and stage.kind != 'map':
+                    raise ValueError('range sums support only arithmetic map stages')
                 stage_number += 1
                 try:
                     element, _ = stage.infer(dtype[1:-1])
@@ -251,6 +275,8 @@ def explain(plan, mode):
             raise ValueError('sort().take() supports auto, sort, heap or learn')
         return f'input: [i32]\nresult: [i32]\neffects: pure\nselection: {mode}'
     strategy = plan.strategy(mode)
+    if isinstance(plan, Graph) and plan.scalar:
+        return f'input: i32\nresult: int\neffects: pure\nstrategy: {strategy}'
     if isinstance(plan, Graph):
         io = any(v.kind == 'trace' for v in plan.values)
         reason = ('share element computations across sums' if strategy == 'fused'

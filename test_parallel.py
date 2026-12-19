@@ -27,19 +27,23 @@ class PolicyTests(unittest.TestCase):
         self.assertIn('requires', result.stderr)
 
 
+def prepare_openmp(cls):
+    if not shutil.which('cc'):
+        raise unittest.SkipTest('cc required')
+    cls.tmp = tempfile.TemporaryDirectory(dir=ROOT)
+    cls.addClassCleanup(cls.tmp.cleanup)
+    cls.folder = Path(cls.tmp.name)
+    probe = subprocess.run(['cc', '-fopenmp', '-x', 'c', '-', '-o', str(cls.folder/'probe')],
+                           input='#include <omp.h>\nint main(void){return omp_get_num_procs();}',
+                           text=True, capture_output=True, env=dict(os.environ, TMPDIR=cls.tmp.name))
+    if probe.returncode:
+        raise unittest.SkipTest('OpenMP unavailable')
+
+
 class ParallelExecution(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not shutil.which('cc'):
-            raise unittest.SkipTest('cc required')
-        cls.tmp = tempfile.TemporaryDirectory(dir=ROOT)
-        cls.addClassCleanup(cls.tmp.cleanup)
-        cls.folder = Path(cls.tmp.name)
-        probe = subprocess.run(['cc', '-fopenmp', '-x', 'c', '-', '-o', str(cls.folder/'probe')],
-                               input='#include <omp.h>\nint main(void){return omp_get_num_procs();}',
-                               text=True, capture_output=True, env=dict(os.environ, TMPDIR=cls.tmp.name))
-        if probe.returncode:
-            raise unittest.SkipTest('OpenMP unavailable')
+        prepare_openmp(cls)
 
     def test_dispatch_and_sums(self):
         # Odd lengths cover SIMD tails and uneven partitions. Check every call.

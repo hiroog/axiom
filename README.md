@@ -1,4 +1,4 @@
-# Axiom 0.6 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.7 ｜ 配列処理を最適化するコンパイラ
 
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
@@ -24,6 +24,16 @@ python bench_parallel.py
 ```
 
 OpenMP対応の cc が必要です。小さい入力は逐次処理し、加算順を変えても安全な大規模入力は最大4スレッドで集約します。従来のビルドは引き続き逐次実行です。[並列化の条件と実測結果](docs/parallel.md)
+
+## ネイティブ版で実行方式を学習する（実験機能）
+
+```sh
+python axiom.py build positive.ax --target native --parallel --mode learn -o positive-learn
+python -c 'import json; row=json.dumps([3,-1]*262144); print((row+"\n")*12,end="")' | ./positive-learn --stream --stats
+python bench_learning.py
+```
+
+通常ループ、SIMD、並列集約を実測し、同一プロセスで次の方式を選びます。結果は標準出力、選択履歴は標準エラーに出ます。今回の比較では5条件のうち4条件で固定ルールが優位でした。[実験条件・対応範囲・制限](docs/native-learning.md)
 
 ## 実行前に型と最適化を確認する
 
@@ -99,7 +109,7 @@ run と build で以下のオプションを使えます。
 - `--mode auto` が既定です。要求件数が0なら空配列を返します。入力が1024件以上かつ要求件数の16倍を超えたとき、先頭16件が昇順でも降順でもなければヒープ方式を選びます。それ以外は全件ソートです。1024は `--threshold 512` などで変更できます。
 - `--mode learn` は実測で方式を選びます。初回の選択には auto と同じ条件を使います。
 
-## オンライン学習を試す
+## Python版で sort/take のオンライン学習を試す
 
 ```sh
 printf '[4,1,9,2,3,5,6,7,8,10,11]\n[4,1,9,2,3,5,6,7,8,10,12]\n' | python axiom.py run smallest.ax --mode learn --stream

@@ -1,4 +1,4 @@
-# Axiom 0.2 ｜ 実行時間から学ぶコンパイラ
+# Axiom 0.2.1 ｜ 実行時間から学ぶコンパイラ
 
 Python 3.10 以降の標準ライブラリだけで動きます。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
@@ -46,7 +46,14 @@ python axiom.py build smallest.ax --mode learn > my_program.py
 python bench_online.py
 ```
 
-`--stream` では1行につき1配列を読み、結果を1行ずつ返します。生成したプログラムにも `--stream` を渡せます。入力に誤りがあるとその行で停止します。学習履歴は同じ関数を繰り返し呼ぶ間だけ有効です。通常の単発実行では引き継ぎません。
+`--stream` では1行につき1配列を読み、結果を1行ずつ返します。生成したプログラムにも `--stream` を渡せます。入力に誤りがあるとその行で停止します。履歴は既定でメモリ内だけに保持します。次の例では同じファイルを指定して別プロセスから学習を再開します。
+
+```sh
+echo "[4,1,9,2,3,5,6,7,8,10,11]" | python axiom.py run smallest.ax --mode learn --profile demo.axiom-profile.json
+echo "[4,1,9,2,3,5,6,7,8,10,12]" | python compiled.py --profile demo.axiom-profile.json
+```
+
+[履歴の扱いと探索コストの実験](docs/profile.md) ・ [比較結果](adaptive_results.csv)
 
 学習の様子をPythonから確認する例です。実行環境によって選択は変わります。
 
@@ -63,7 +70,7 @@ for i in range(40):
     print(i + 1, fn.last, result)
 ```
 
-[学習の仕組みと比較実験](docs/online.md) ・ [計測結果](online_results.csv)
+[旧版 v0.2 の学習方式と実験](docs/online.md) ・ [計測結果](online_results.csv)
 
 ## 固定ルールの計測と限界
 

@@ -1,8 +1,29 @@
-# Axiom 0.8 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.9 ｜ 配列処理を最適化するコンパイラ
 
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## let で処理を分けて書く
+
+```axiom
+fn calculate(data: [i32]) {
+    let positive = data.filter(x => x > 0)
+    let doubled = positive.map(x => x * 2)
+    let result = doubled.sum()
+
+    result
+}
+```
+
+```sh
+echo '[-1,2,3]' | python axiom.py run bindings.ax
+python axiom.py check bindings.ax --ir
+python axiom.py build shared.ax
+python axiom.py bench shared.ax
+```
+
+最初の結果は10。変数を挟んでも1回のループにまとめます。中間表現（IR）は各値の型と依存関係を表示します。複数の集計が同じ入力を共有する場合、Python版では条件が合えば合計も再利用します。[構文と最適化の例](docs/bindings.md)
 
 ## ネイティブ実行ファイルを作る（Linux）
 

@@ -1,0 +1,6 @@
+fn shared(data: [i32]) {
+    let positive = data.filter(x => x > 0)
+    let original = positive.sum()
+    let doubled = positive.map(x => x * 2).sum()
+    original + doubled
+}

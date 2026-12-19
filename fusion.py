@@ -1,7 +1,11 @@
 """Lower verified reductions to Python without reordering observable effects."""
 
+from frontend import Graph
+
 
 def lower(plan, mode):
+    if isinstance(plan, Graph):
+        return lower_graph(plan, mode)
     staged = plan.strategy(mode) == 'staged'
     lines = ['def main(data):']
     if not staged:
@@ -25,3 +29,106 @@ def lower(plan, mode):
     else:
         lines.extend(['        total += x', '    return total'])
     return '\n'.join(lines)
+
+
+def lower_graph(graph, mode):
+    if graph.strategy(mode) == 'fused':
+        return fuse_branches(graph)
+    lines = ['def main(data):', '    v0 = data']
+    live = graph.live()
+    for i, node in enumerate(graph.values):
+        if i == 0 or i not in live:
+            continue
+        src = f'v{node.inputs[0]}'
+        if node.kind == 'trace':
+            lines.extend([f'    for x in {src}:', '        print(x, file=sys.stderr)'])
+            expr = src
+        elif node.kind in ('filter', 'map'):
+            stage = node.stage
+            stage.infer('int')
+            term = f'x {stage.op} {stage.value}'
+            expr = (f'[x for x in {src} if {term}]' if node.kind == 'filter'
+                    else f'[{term} for x in {src}]')
+        elif node.kind == 'take':
+            expr = f'sorted({src})[:{node.count}]'
+        elif node.kind == 'sum':
+            expr = f'sum({src})'
+        elif node.kind in ('+', '-', '*'):
+            expr = f'{src} {node.kind} v{node.inputs[1]}'
+        else:
+            raise ValueError('invalid IR node')
+        lines.append(f'    v{i} = {expr}')
+    lines.append(f'    return v{graph.result}')
+    return '\n'.join(lines)
+
+
+def fuse_branches(graph):
+    # Each live array maps to its current scalar and an optional validity flag.
+    # A filter on one branch must not skip work on its siblings.
+    live = graph.live()
+    # Exact integer sums distribute over multiplication. When a sum of the
+    # original array is already needed, use it for sum(map(x * k)) too.
+    sums = {v.inputs[0]: i for i, v in enumerate(graph.values)
+            if i in live and v.kind == 'sum'}
+    products = {}
+    for src, idx in sums.items():
+        node = graph.values[src]
+        if node.kind == 'map' and node.stage.op == '*' and node.inputs[0] in sums:
+            products[idx] = (sums[node.inputs[0]], node.stage.value)
+
+    # Count remaining users after the rewrite. Drop a map only if no other
+    # branch consumes its elements. Use continue only before the first fork.
+    users = [0] * len(graph.values)
+    for i in reversed(range(len(graph.values))):
+        if i not in live or i in products:
+            continue
+        node = graph.values[i]
+        if node.kind in ('map', 'filter') and not users[i]:
+            live.remove(i)
+            continue
+        for src in node.inputs:
+            users[src] += 1
+    common = {0}
+    values = {0: ('x', None)}
+    init, loop, finish = [], [], []
+    for i, node in enumerate(graph.values):
+        if i == 0 or i not in live:
+            continue
+        if i in products:
+            continue
+        if node.kind in ('+', '-', '*'):
+            left, right = node.inputs
+            finish.append(f'v{i} = v{left} {node.kind} v{right}')
+            continue
+        parent = node.inputs[0]
+        if parent in common and users[parent] == 1:
+            common.add(i)
+        src, guard = values[parent]
+        if node.kind == 'sum':
+            init.append(f'v{i} = 0')
+            stmt = f'v{i} += {src}'
+        else:
+            stage = node.stage
+            stage.infer('int')
+            term = f'{src} {stage.op} {stage.value}'
+            if node.kind == 'filter':
+                if i in common:
+                    loop.append(f'if not ({term}): continue')
+                    values[i] = (src, None)
+                    continue
+                cond = f'{guard} and {term}' if guard else term
+                loop.append(f'ok{i} = {cond}')
+                values[i] = (src, f'ok{i}')
+                continue
+            stmt = f'v{i} = {term}'
+            values[i] = (f'v{i}', guard)
+        loop.append(f'if {guard}: {stmt}' if guard else stmt)
+    body = init + ['for x in data:'] + ['    ' + s for s in loop]
+    # Parent maps always precede their children, even if sums were bound in
+    # reverse order. Derive their totals in map order before scalar expressions.
+    for idx in sorted(products, key=lambda i: graph.values[i].inputs[0]):
+        base, factor = products[idx]
+        body.append(f'v{idx} = v{base} * {factor}')
+    body.extend(finish)
+    body.append(f'return v{graph.result}')
+    return 'def main(data):\n    ' + '\n    '.join(body)

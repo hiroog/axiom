@@ -1,19 +1,20 @@
 """Parse Axiom's two pipeline forms and infer stage types and observable effects."""
+from collections import defaultdict
 from dataclasses import dataclass
 import re
 
 HEADER = re.compile(r"""
     fn\s+[A-Za-z_]\w*\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*\[\s*i32\s*\]\s*\)
     \s*(?:->\s*(?P<result>int|i32|\[\s*i32\s*\]))?\s*(?P<io>!io)?\s*
-    \{\s*(?P=arg)\s*
+    \{\s*
 """, re.VERBOSE | re.ASCII)
-TAKE = re.compile(r'\.\s*sort\s*\(\s*\)\s*\.\s*take\s*\(\s*([0-9]+)\s*\)\s*\}', re.ASCII)
+TAKE = re.compile(r'\.\s*sort\s*\(\s*\)\s*\.\s*take\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
 STAGE = re.compile(r"""
     \.\s*(filter|map)\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\2\s*
     (>=|<=|==|!=|>|<|\+|-|\*)\s*(-?[0-9]+)\s*\)\s*
 """, re.VERBOSE | re.ASCII)
 TRACE = re.compile(r'\.\s*trace\s*\(\s*\)\s*', re.ASCII)
-END = re.compile(r'\.\s*sum\s*\(\s*\)\s*\}', re.ASCII)
+END = re.compile(r'\.\s*sum\s*\(\s*\)\s*', re.ASCII)
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 ARITHMETIC = {'+', '-', '*'}
 
@@ -66,41 +67,182 @@ class Reduction:
         return 'fused' if mode == 'auto' else mode
 
 
-def parse(source):
+IDENT = re.compile(r'[A-Za-z_]\w*\s*', re.ASCII)
+LET = re.compile(r'let\s+([A-Za-z_]\w*)\s*=\s*', re.ASCII)
+BINARY = re.compile(r'([+*-])\s*([A-Za-z_]\w*)\s*', re.ASCII)
+
+
+@dataclass(frozen=True)
+class Value:
+    kind: str
+    dtype: str
+    inputs: tuple[int, ...] = ()
+    stage: Stage | None = None
+    count: int = 0
+
+
+@dataclass(frozen=True)
+class Graph:
+    values: tuple[Value, ...]
+    names: tuple[tuple[str, int], ...]
+    result: int
+
+    def live(self):
+        # Every dependency precedes its users. A trace is observable even if
+        # no later expression refers to its result.
+        keep = {self.result}
+        for i in reversed(range(len(self.values))):
+            node = self.values[i]
+            if node.kind == 'trace':
+                keep.add(i)
+            if i in keep:
+                keep.update(node.inputs)
+        return keep
+
+    def optimize(self):
+        # Collapse an unbranched live graph to the existing backend IR.
+        keep = self.live()
+        current = self.result
+        chain = []
+        while current:
+            node = self.values[current]
+            if len(node.inputs) != 1:
+                return self
+            chain.append(node)
+            current = node.inputs[0]
+        if len(keep) != len(chain) + 1:
+            return self
+        if len(chain) == 1 and chain[0].kind == 'take':
+            return chain[0].count
+        if chain[0].kind == 'sum' and all(v.stage for v in chain[1:]):
+            return Reduction(tuple(v.stage for v in reversed(chain[1:])))
+        return self
+
+    def strategy(self, mode):
+        if mode not in ('auto', 'staged', 'fused'):
+            raise ValueError('multiple operations require auto, staged or fused')
+        if mode == 'staged':
+            return 'staged'
+        if any(self.values[i].kind in ('trace', 'take') for i in self.live()):
+            if mode == 'fused':
+                raise ValueError('cannot fuse independent !io or sort operations')
+            return 'staged'
+        return 'fused'
+
+    def describe(self):
+        live = self.live()
+        labels = defaultdict(list)
+        for name, idx in self.names:
+            labels[idx].append(name)
+        rows = []
+        for i, node in enumerate(self.values):
+            args = [f'%{idx}' for idx in node.inputs]
+            if node.stage and node.stage.op:
+                args.append(f'x {node.stage.op} {node.stage.value}')
+            if node.kind == 'take':
+                args.append(str(node.count))
+            label = ', '.join(labels[i])
+            note = ' !io' if node.kind == 'trace' else ''
+            if i not in live:
+                note += ' [dead]'
+            rows.append(f'%{i} = {node.kind}({", ".join(args)}) : {node.dtype}{note}'
+                        + (f'  # {label}' if label else ''))
+        return '\n'.join(rows + [f'return %{self.result}'])
+
+
+def parse_ir(source):
     source = source.strip()
     header = HEADER.match(source)
     if not header:
         raise ValueError('expected fn f(xs: [i32]) { xs... }')
+    nodes = [Value('input', '[i32]')]
+    names = {header['arg']: 0}
     pos = header.end()
-    take = TAKE.fullmatch(source, pos)
-    if take:
-        digits = take[1].lstrip('0') or '0'
-        if len(digits) > 10 or int(digits) >= 2**31:
-            raise ValueError('take の件数は 0〜2147483647 です')
-        plan = int(digits)
-        result = '[i32]'
-    else:
-        stages = []
-        while not END.fullmatch(source, pos):
-            if match := TRACE.match(source, pos):
-                stages.append(Stage('trace'))
-            elif match := STAGE.match(source, pos):
-                kind, _, op, digits = match.groups()
-                if len(digits.lstrip('-')) > 10:
-                    raise ValueError('expected an i32 literal (up to 10 digits)')
-                stages.append(Stage(kind, op, int(digits)))
+
+    def resolve(name):
+        if name not in names:
+            raise ValueError(f'undefined name: {name}')
+        return names[name]
+
+    def append(node):
+        nodes.append(node)
+        return len(nodes) - 1
+
+    stage_number = 0
+    while True:
+        start = pos
+        binding = LET.match(source, pos)
+        if binding:
+            name = binding[1]
+            if name in names or name == 'let':
+                raise ValueError(f'duplicate or reserved name: {name}')
+            pos = binding.end()
+        ident = IDENT.match(source, pos)
+        if not ident:
+            raise ValueError(f'expected an expression at character {pos+1}')
+        current = resolve(ident[0].strip())
+        pos = ident.end()
+        while source.startswith('.', pos):
+            dtype = nodes[current].dtype
+            if not dtype.startswith('['):
+                raise ValueError('array operation on scalar int')
+            if match := END.match(source, pos):
+                current = append(Value('sum', 'int', (current,)))
+            elif match := TAKE.match(source, pos):
+                digits = match[1].lstrip('0') or '0'
+                if len(digits) > 10 or int(digits) >= 2**31:
+                    raise ValueError('take の件数は 0〜2147483647 です')
+                if current != 0:
+                    raise ValueError('sort().take() requires the input array')
+                current = append(Value('take', '[i32]', (current,), count=int(digits)))
             else:
-                raise ValueError(f'expected filter, map, trace or final sum() at character {pos+1}')
+                if match := TRACE.match(source, pos):
+                    if not header['io']:
+                        raise ValueError('trace() requires !io before the function body')
+                    stage = Stage('trace')
+                elif match := STAGE.match(source, pos):
+                    kind, _, op, digits = match.groups()
+                    if len(digits.lstrip('-')) > 10:
+                        raise ValueError('expected an i32 literal (up to 10 digits)')
+                    stage = Stage(kind, op, int(digits))
+                else:
+                    raise ValueError(f'unknown or malformed operation at character {pos+1}')
+                stage_number += 1
+                try:
+                    element, _ = stage.infer(dtype[1:-1])
+                except ValueError as error:
+                    raise ValueError(f'stage {stage_number}: {error}') from error
+                current = append(Value(stage.kind, f'[{element}]', (current,), stage))
             pos = match.end()
-        plan = Reduction(tuple(stages))
-        steps = plan.analyze()
-        if any(effect == '!io' for _, _, effect in steps) and not header['io']:
-            raise ValueError('trace() requires !io before the function body')
-        result = 'int'
+        if match := BINARY.match(source, pos):
+            right = resolve(match[2])
+            if nodes[current].dtype != 'int' or nodes[right].dtype != 'int':
+                raise ValueError('scalar arithmetic requires two int values')
+            current = append(Value(match[1], 'int', (current, right)))
+            pos = match.end()
+        if not binding:
+            break
+        names[name] = current
+        if source.startswith(';', pos):
+            pos += 1
+            while pos < len(source) and source[pos].isspace():
+                pos += 1
+        elif not source[start:pos].rstrip(' \t\r').endswith('\n'):
+            raise ValueError('expected newline or semicolon after let')
+
+    if source[pos:] != '}':
+        raise ValueError(f'unexpected token at character {pos+1}')
+    result = nodes[current].dtype
+    if result != 'int' and nodes[current].kind != 'take':
+        raise ValueError('expected a final sum() or sort().take(k)')
     declared = header['result']
     if declared and ''.join(declared.split()) != result:
         raise ValueError(f'declared {declared}, inferred {result}')
-    return plan
+    return Graph(tuple(nodes), tuple(names.items()), current)
+
+
+def parse(source):
+    return parse_ir(source).optimize()
 
 
 def explain(plan, mode):
@@ -109,6 +251,13 @@ def explain(plan, mode):
             raise ValueError('sort().take() supports auto, sort, heap or learn')
         return f'input: [i32]\nresult: [i32]\neffects: pure\nselection: {mode}'
     strategy = plan.strategy(mode)
+    if isinstance(plan, Graph):
+        io = any(v.kind == 'trace' for v in plan.values)
+        reason = ('share element computations across sums' if strategy == 'fused'
+                  else 'preserve stage order')
+        return (f'input: [i32]\nresult: {plan.values[plan.result].dtype}\n'
+                f'effects: {"!io" if io else "pure"}\nstrategy: {strategy}\n'
+                f'reason: {reason}')
     steps = plan.analyze()
     io = any(effect == '!io' for _, _, effect in steps)
     lines = ['input: [i32]']

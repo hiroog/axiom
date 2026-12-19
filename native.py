@@ -8,13 +8,37 @@ from frontend import Reduction
 
 OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
 MAX = 2**63 - 1
+CHUNK = 2**19
+COLD_MIN = 2**23
 
 
-def kernel(plan, mode='auto'):
+def worker_policy(limit):
+    # limit is the largest n for which any partition order is safe.
+    return f"""#ifndef _OPENMP
+#error "Use -fopenmp to compile this target"
+#endif
+#include <omp.h>
+
+int axiom_workers(size_t n, int repeated) {{
+    if (n < {2 * CHUNK} || n > {limit}ULL || omp_in_parallel()) return 1;
+    if (!repeated && n < {COLD_MIN}) return 1;
+    int cap = omp_get_max_threads();
+    int cpus = omp_get_num_procs();
+    if (cpus < cap) cap = cpus;
+    if (omp_get_thread_limit() < cap) cap = omp_get_thread_limit();
+    if (cap > 4) cap = 4;
+    size_t chunks = n / {CHUNK};
+    return chunks < (size_t)cap ? (int)chunks : cap;
+}}
+"""
+
+
+def kernel(plan, mode='auto', *, parallel=False):
     if not isinstance(plan, Reduction) or mode not in ('auto', 'fused'):
         raise ValueError('native target requires sum() in auto or fused mode')
     plan.strategy('fused')  # Reject observable effects before generating code.
     body = []
+    may_fail = False
     bound = 2**31
     # A discarded element can contribute zero if every following map preserves
     # zero. This form lets the C compiler vectorize the common filter/multiply sum.
@@ -33,6 +57,7 @@ def kernel(plan, mode='auto'):
         if bound <= MAX:
             body.append(f'x = x {stage.op} {literal};')
         else:
+            may_fail = True
             op = OPS[stage.op]
             body.append(f'if (__builtin_{op}_overflow(x, {literal}, &x)) return 0;')
             bound = MAX + 1  # includes INT64_MIN
@@ -43,17 +68,33 @@ def kernel(plan, mode='auto'):
         return '\n'.join(lines + ['}'])
 
     checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
+    policy = ''
+    fast = loop('total += x;')
+    limit = MAX // max(1, bound)
+    if parallel:
+        # A later multiply by zero can shrink the final bound even though
+        # earlier operations may overflow. Never reorder such a pipeline.
+        policy = worker_policy(0 if may_fail else limit)
+        if not may_fail and limit >= 2 * CHUNK:
+            fast = ('static _Thread_local int repeated = 0;\n'
+                    'int workers = axiom_workers(n, repeated);\n'
+                    f'if (n >= {2 * CHUNK}) repeated = 1;\n'
+                    'if (workers > 1) {\n'
+                    '    #pragma omp parallel for simd schedule(static) '
+                    'num_threads(workers) reduction(+:total)\n'
+                    + indent(fast) + '\n} else {\n'
+                    '    #pragma omp simd reduction(+:total)\n'
+                    + indent(fast) + '\n}')
     if bound == 0:
-        code = loop('total += x;')
+        code = fast
     elif bound > MAX:
         code = checked
     else:
-        # When n * bound fits, every partial sum fits too. Avoid multiplying in C.
-        code = (f'if (n <= {MAX // bound}ULL) {{\n' + indent(loop('total += x;'))
+        code = (f'if (n <= {limit}ULL) {{\n' + indent(fast)
                 + '\n} else {\n' + indent(checked) + '\n}')
     return '''#include <stdint.h>
 #include <stddef.h>
-
+''' + policy + '''
 int axiom_sum(const int32_t *data, size_t n, int64_t *out) {
     int64_t total = 0;
 ''' + indent(code) + '''
@@ -67,18 +108,19 @@ def indent(code):
     return '\n'.join('    ' + line for line in code.splitlines())
 
 
-def emit_c(plan, mode='auto'):
+def emit_c(plan, mode='auto', *, parallel=False):
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
-    return kernel(plan, mode) + '\n' + driver
+    return kernel(plan, mode, parallel=parallel) + '\n' + driver
 
 
-def build_native(code, output):
+def build_native(code, output, *, parallel=False):
     target = Path(output).absolute()
     if target.exists() or target.is_symlink():
         raise ValueError(f'output already exists: {target}')
     with TemporaryDirectory(dir=target.parent) as directory:
         binary = Path(directory) / 'program'
-        result = subprocess.run(['cc', '-std=c11', '-O3', '-x', 'c', '-', '-o', str(binary)],
+        flags = ['-fopenmp'] if parallel else []
+        result = subprocess.run(['cc', '-std=c11', '-O3', *flags, '-x', 'c', '-', '-o', str(binary)],
                                 input=code, text=True, env=dict(os.environ, TMPDIR=directory))
         if result.returncode:
             raise ValueError('C compilation failed')

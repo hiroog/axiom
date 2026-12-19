@@ -77,10 +77,27 @@ int main(void) {
     if (choose_arm(&h, 4) != 3) return 1;
     observe(&h, 4, 3, 30.0);
     if (choose_arm(&h, 4) == 3) return 2;
-    AxiomHistory pair = {63, {10, 1}};
+    AxiomHistory pair = {.calls=63, .cost={10, 1}};
     if (choose_arm(&pair, 1) != 1) return 3;
     pair.calls = 255;
-    if (choose_arm(&pair, 1) != 0) return 4;
+    if (choose_arm(&pair, 1) != 1) return 4;
+    pair.cost[0] = 1.05;
+    if (choose_arm(&pair, 1) != 0) return 5;
+    pair.stable = 16;
+    pair.baseline = 1;
+    if (choose_arm(&pair, 1) != 1) return 6;
+    observe(&pair, 1, 1, 2);
+    observe(&pair, 1, 1, 2);
+    if (!pair.calls || pair.slow != 2) return 7;
+    observe(&pair, 1, 1, 1);
+    if (pair.slow != 0) return 8;
+    for (int i = 0; i < 3; ++i) observe(&pair, 1, 1, 2);
+    if (pair.calls || pair.stable || pair.cost[1]) return 9;
+    for (int i = 0; i < 4; ++i) {
+        int next = choose_arm(&pair, 1);
+        observe(&pair, 1, next, next ? 2 : 1);
+    }
+    if (choose_arm(&pair, 1) != 0) return 10;
 }
 """
         path = self.folder / 'policy'

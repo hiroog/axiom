@@ -11,3 +11,4 @@ my_program.py
 /positive-omp.c
 /positive-report
 /positive-learn
+*.axprof

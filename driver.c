@@ -73,8 +73,8 @@ static int record(int first, int stats) {
     if (stats) {
         const char *name = axiom_last < 0 ? "checked" : axiom_last == 0 ? "plain" :
                            axiom_last == 1 ? "simd" : "parallel";
-        fprintf(stderr, "n=%zu mode=%s requested_threads=%d\n", n, name,
-                axiom_last > 1 ? axiom_last : 1);
+        fprintf(stderr, "n=%zu mode=%s requested_threads=%d phase=%s\n", n, name,
+                axiom_last > 1 ? axiom_last : 1, axiom_phase);
     }
 #else
     (void)stats;
@@ -93,20 +93,40 @@ done:
 
 int main(int argc, char **argv) {
     int stats = 0;
+#ifdef AXIOM_LEARN
+    const char *profile = NULL;
+#endif
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--stream")) stream = 1;
 #ifdef AXIOM_LEARN
         else if (!strcmp(argv[i], "--stats")) stats = 1;
+        else if (!strcmp(argv[i], "--profile") && !profile && i + 1 < argc &&
+                 argv[i+1][0] && strncmp(argv[i+1], "--", 2)) profile = argv[++i];
 #endif
         else {
             fprintf(stderr, "unsupported option: %s\n", argv[i]);
             return 2;
         }
     }
-    if (!stream) return record(getchar(), stats);
-    int first;
-    while ((first = getchar()) != EOF) {
-        if (record(first, stats)) return 1;
+#ifdef AXIOM_LEARN
+    if (profile && !load_profile(profile)) {
+        fprintf(stderr, "invalid or incompatible native profile: %s\n", profile);
+        return 2;
     }
-    return ferror(stdin) ? 1 : 0;
+#endif
+    if (!stream) {
+        if (record(getchar(), stats)) return 1;
+    } else {
+        int first;
+        while ((first = getchar()) != EOF)
+            if (record(first, stats)) return 1;
+    }
+    if (ferror(stdin) || fflush(stdout) || ferror(stdout)) return 1;
+#ifdef AXIOM_LEARN
+    if (profile && !save_profile(profile)) {
+        fprintf(stderr, "cannot save native profile: %s\n", profile);
+        return 2;
+    }
+#endif
+    return 0;
 }

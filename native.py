@@ -1,4 +1,5 @@
 """Emit a fused reduction and a standalone C11 JSON driver."""
+import hashlib
 import os
 from pathlib import Path
 import subprocess
@@ -141,7 +142,7 @@ def kernel(plan, mode='auto', *, parallel=False):
         code = (f'if (n <= {limit}ULL) {{\n' + indent(fast)
                 + '\n} else {\n' + indent(checked) + '\n}')
     if learn:
-        code = 'axiom_last = -1;\n' + code
+        code = 'axiom_last = -1;\naxiom_phase = "direct";\n' + code
     return '''#include <stdint.h>
 #include <stddef.h>
 ''' + policy + '''
@@ -160,7 +161,13 @@ def indent(code):
 
 def emit_c(plan, mode='auto', *, parallel=False):
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
-    return kernel(plan, mode, parallel=parallel) + '\n' + driver
+    source = kernel(plan, mode, parallel=parallel)
+    if mode == 'learn':
+        key = hashlib.sha256(source.encode()).hexdigest()
+        profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
+        source = ('#define _POSIX_C_SOURCE 200809L\n' + source
+                  + f'\n#define AXIOM_KERNEL_ID "{key}"\n' + profile)
+    return source + '\n' + driver
 
 
 def build_native(code, output, *, parallel=False):

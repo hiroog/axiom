@@ -24,7 +24,7 @@ class CompilerTests(unittest.TestCase):
         cases += [[r.randrange(-99, 100) for _ in range(n)]
                   for n in (9,10,11,1023,1024,1025,3000) for _ in range(10)]
         for k in [0, 1, 10, 128, 4000]:
-            for mode in ['auto', 'heap', 'sort']:
+            for mode in ['auto', 'heap', 'sort', 'learn']:
                 fn = compile_fn(k, mode)
                 for xs in cases:
                     orig = xs.copy()

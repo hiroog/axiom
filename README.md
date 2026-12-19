@@ -1,4 +1,4 @@
-# Axiom 0.10 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.11 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,22 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 多項式の和を自動で導く（Python版）
+
+```axiom
+fn squares(n: i32) -> int {
+    range(1, n + 1).map(x => x * x).sum()
+}
+```
+
+```sh
+python axiom.py check squares.ax --ir
+echo 10 | python axiom.py run squares.ax
+python axiom.py bench polynomial.ax
+```
+
+二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
 
 ## 連続整数の合計からループを消す（Python版）
 

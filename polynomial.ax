@@ -1,0 +1,5 @@
+fn weighted(n: i32) {
+    let values = range(1, n + 1)
+    let weighted = values.map(x => 3*x*x + 2*x + 5)
+    weighted.sum()
+}

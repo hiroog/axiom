@@ -4,6 +4,7 @@ from dataclasses import dataclass
 import re
 
 from ranges import Bound, RANGE, endpoint
+from polynomial import Expression, MAP, parse_map
 
 HEADER = re.compile(r"""
     fn\s+[A-Za-z_]\w*\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*i32\s*\]|i32)\s*\)
@@ -26,8 +27,11 @@ class Stage:
     kind: str
     op: str = ''
     value: int = 0
+    polynomial: Expression | None = None
 
     def infer(self, element):
+        if self.polynomial is not None:
+            return 'int', 'pure'
         if self.kind == 'trace':
             return element, '!io'
         if type(self.value) is not int or not -(2**31) <= self.value < 2**31:
@@ -152,7 +156,9 @@ class Graph:
             args = [f'%{idx}' for idx in node.inputs]
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
-            if node.stage and node.stage.op:
+            if node.stage and node.stage.polynomial:
+                args.append(node.stage.polynomial.text)
+            elif node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
             if node.kind == 'take':
                 args.append(str(node.count))
@@ -208,6 +214,11 @@ def parse_ir(source):
             dtype = nodes[current].dtype
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
+            if scalar and (match := MAP.match(source, pos)):
+                poly, pos = parse_map(source, match)
+                stage = Stage('map', polynomial=poly)
+                current = append(Value('map', '[int]', (current,), stage))
+                continue
             if match := END.match(source, pos):
                 current = append(Value('sum', 'int', (current,)))
             elif match := TAKE.match(source, pos):

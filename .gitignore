@@ -3,3 +3,7 @@ __pycache__/
 .venv/
 my_program.py
 *.axiom-profile.json
+
+/positive
+/positive-gcc
+/positive.c

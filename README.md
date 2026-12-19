@@ -1,10 +1,29 @@
-# Axiom 0.2.1 ｜ 実行時間から学ぶコンパイラ
+# Axiom 0.3 ｜ 配列処理を最適化するコンパイラ
 
 Python 3.10 以降の標準ライブラリだけで動きます。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
-## 試す
+## ループ融合を試す
+
+```axiom
+fn double_positive(data: [i32]) -> int {
+    data
+        .filter(x => x > 0)
+        .map(x => x * 2)
+        .sum()
+}
+```
+
+```sh
+echo "[-2,0,3,4]" | python axiom.py run positive.ax
+python axiom.py build positive.ax > my_program.py
+python axiom.py bench positive.ax
+```
+
+実行結果は `14`。既定では1回のループで合計します。各段階で配列を作る場合は `--mode staged` を指定します。[構文と性能比較](docs/fusion.md) に対応範囲と計測方法をまとめています。
+
+## 最小の10件を取り出す
 
 ```sh
 echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python axiom.py run smallest.ax
@@ -19,9 +38,9 @@ python axiom.py bench smallest.ax
 python -m unittest -v
 ```
 
-## 仕様と実装
+### sort/take の仕様と実装
 
-対応するのは次の形の関数1個です。名前と引数名、件数は変更できます。件数は0以上2147483647以下の整数リテラルに限定します。
+最小値の抽出には次の形の関数を使います。名前と引数名、件数は変更できます。件数は0以上2147483647以下の整数リテラルに限定します。
 
 ```axiom
 fn smallest(data: [i32]) -> [i32] {

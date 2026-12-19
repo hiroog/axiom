@@ -1,0 +1,6 @@
+fn double_positive(data: [i32]) -> int {
+    data
+        .filter(x => x > 0)
+        .map(x => x * 2)
+        .sum()
+}

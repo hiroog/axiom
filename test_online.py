@@ -10,7 +10,7 @@ from online import Learner
 class OnlineTests(unittest.TestCase):
     def test_timing_changes_choice_and_rechecks(self):
         # First sort is slow. Request 32 probes sort again.
-        costs = [100, 10] + [10]*29 + [1]
+        costs = [20, 10] + [10]*29 + [1]
         ticks = iter(t for cost in costs for t in (0, cost))
         fn = Learner(2, 1024, lambda: next(ticks))
         xs = [3, 1, 4, 1]

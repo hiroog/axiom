@@ -1,10 +1,29 @@
-# Axiom 0.2 ｜ 実行時間から学ぶコンパイラ
+# Axiom 0.3 ｜ 配列処理を最適化するコンパイラ
 
 Python 3.10 以降の標準ライブラリだけで動きます。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
-## 試す
+## ループ融合を試す
+
+```axiom
+fn double_positive(data: [i32]) -> int {
+    data
+        .filter(x => x > 0)
+        .map(x => x * 2)
+        .sum()
+}
+```
+
+```sh
+echo "[-2,0,3,4]" | python axiom.py run positive.ax
+python axiom.py build positive.ax > my_program.py
+python axiom.py bench positive.ax
+```
+
+実行結果は `14`。既定では1回のループで合計します。各段階で配列を作る場合は `--mode staged` を指定します。[構文と性能比較](docs/fusion.md) に対応範囲と計測方法をまとめています。
+
+## 最小の10件を取り出す
 
 ```sh
 echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python axiom.py run smallest.ax
@@ -19,9 +38,9 @@ python axiom.py bench smallest.ax
 python -m unittest -v
 ```
 
-## 仕様と実装
+### sort/take の仕様と実装
 
-対応するのは次の形の関数1個です。名前と引数名、件数は変更できます。件数は0以上2147483647以下の整数リテラルに限定します。
+最小値の抽出には次の形の関数を使います。名前と引数名、件数は変更できます。件数は0以上2147483647以下の整数リテラルに限定します。
 
 ```axiom
 fn smallest(data: [i32]) -> [i32] {
@@ -46,7 +65,14 @@ python axiom.py build smallest.ax --mode learn > my_program.py
 python bench_online.py
 ```
 
-`--stream` では1行につき1配列を読み、結果を1行ずつ返します。生成したプログラムにも `--stream` を渡せます。入力に誤りがあるとその行で停止します。学習履歴は同じ関数を繰り返し呼ぶ間だけ有効です。通常の単発実行では引き継ぎません。
+`--stream` では1行につき1配列を読み、結果を1行ずつ返します。生成したプログラムにも `--stream` を渡せます。入力に誤りがあるとその行で停止します。履歴は既定でメモリ内だけに保持します。次の例では同じファイルを指定して別プロセスから学習を再開します。
+
+```sh
+echo "[4,1,9,2,3,5,6,7,8,10,11]" | python axiom.py run smallest.ax --mode learn --profile demo.axiom-profile.json
+echo "[4,1,9,2,3,5,6,7,8,10,12]" | python compiled.py --profile demo.axiom-profile.json
+```
+
+[履歴の扱いと探索コストの実験](docs/profile.md) ・ [比較結果](adaptive_results.csv)
 
 学習の様子をPythonから確認する例です。実行環境によって選択は変わります。
 
@@ -63,7 +89,7 @@ for i in range(40):
     print(i + 1, fn.last, result)
 ```
 
-[学習の仕組みと比較実験](docs/online.md) ・ [計測結果](online_results.csv)
+[旧版 v0.2 の学習方式と実験](docs/online.md) ・ [計測結果](online_results.csv)
 
 ## 固定ルールの計測と限界
 

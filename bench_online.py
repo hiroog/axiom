@@ -29,8 +29,11 @@ def run():
     writer.writerow(['seed', 'phase', 'mode', 'calls', 'total_ms', 'p99_us',
                      'learn_sort_calls', 'learn_heap_calls'])
     for seed in (71, 72, 73):
-        modes = ['auto', 'learn', 'sort', 'heap']
-        funcs = {mode: compile_fn(10, mode) for mode in modes}
+        modes = ['auto', 'learn', 'periodic', 'sort', 'heap']
+        funcs = {mode: compile_fn(10, mode if mode != 'periodic' else 'learn')
+                 for mode in modes}
+        # Reproduce v0.2's schedule with the same runtime and inputs.
+        funcs['periodic'].probe_due = lambda count, _: count == 1 or (count + 1) % 32 == 0
         samples = {}
         for i, (phase, xs) in enumerate(workload(seed)):
             expected = sorted(xs)[:10]
@@ -45,7 +48,7 @@ def run():
                 for group in (phase, 'all'):
                     times, arms = samples.setdefault((group, mode), ([], []))
                     times.append(duration)
-                    if mode == 'learn':
+                    if mode in ('learn', 'periodic'):
                         arms.append(fn.last)
         for (phase, mode), (times, arms) in samples.items():
             p99 = sorted(times)[ceil(len(times)*0.99) - 1]

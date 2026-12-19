@@ -1,0 +1,7 @@
+fn calculate(data: [i32]) {
+    let positive = data.filter(x => x > 0)
+    let doubled = positive.map(x => x * 2)
+    let result = doubled.sum()
+
+    result
+}

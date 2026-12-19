@@ -29,7 +29,7 @@ class NativeChecks(unittest.TestCase):
                                  '--target', 'c'], cwd=ROOT, check=True,
                                 text=True, capture_output=True)
         self.assertIn('int axiom_sum(', result.stdout)
-        self.assertIn('int main(void)', result.stdout)
+        self.assertIn('int main(int argc, char **argv)', result.stdout)
 
 
 @unittest.skipUnless(shutil.which('cc'), 'requires cc')

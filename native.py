@@ -12,7 +12,7 @@ CHUNK = 2**19
 COLD_MIN = 2**23
 
 
-def worker_policy(limit):
+def worker_policy(limit, chunk=CHUNK):
     # limit is the largest n for which any partition order is safe.
     return f"""#ifndef _OPENMP
 #error "Use -fopenmp to compile this target"
@@ -20,22 +20,64 @@ def worker_policy(limit):
 #include <omp.h>
 
 int axiom_workers(size_t n, int repeated) {{
-    if (n < {2 * CHUNK} || n > {limit}ULL || omp_in_parallel()) return 1;
+    if (n < {2 * chunk} || n > {limit}ULL || omp_in_parallel()) return 1;
     if (!repeated && n < {COLD_MIN}) return 1;
     int cap = omp_get_max_threads();
     int cpus = omp_get_num_procs();
     if (cpus < cap) cap = cpus;
     if (omp_get_thread_limit() < cap) cap = omp_get_thread_limit();
     if (cap > 4) cap = 4;
-    size_t chunks = n / {CHUNK};
+    size_t chunks = n / {chunk};
     return chunks < (size_t)cap ? (int)chunks : cap;
 }}
 """
 
 
+def adaptive_loop(fast):
+    # Only called for a proven-safe reduction. Keep all loop variants identical.
+    runtime = Path(__file__).with_name('native_learning.c').read_text(encoding='utf-8')
+    helpers = runtime + """
+#if defined(__GNUC__) && !defined(__clang__)
+__attribute__((noinline, optimize("no-tree-vectorize")))
+#endif
+static int64_t plain_sum(const int32_t *data, size_t n) {
+    int64_t total = 0;
+""" + indent(fast) + """
+    return total;
+}
+"""
+    dispatch = """if (n < 4096 || omp_in_parallel()) {
+    axiom_last = 1;
+    #pragma omp simd reduction(+:total)
+""" + indent(fast) + """
+} else {
+    int cap = axiom_workers(n, 1);
+    size_t bucket = 0;
+    for (size_t m = n; m > 1; m >>= 1) ++bucket;
+    AxiomHistory *h = &histories[bucket][cap - 1];
+    int arm = choose_arm(h, cap);
+    axiom_last = arm;
+    double start = omp_get_wtime();
+    if (arm == 0) {
+        total = plain_sum(data, n);
+    } else if (arm == 1) {
+        #pragma omp simd reduction(+:total)
+""" + indent(indent(fast)) + """
+    } else {
+        #pragma omp parallel for simd schedule(static) num_threads(arm) reduction(+:total)
+""" + indent(indent(fast)) + """
+    }
+    observe(h, cap, arm, (omp_get_wtime() - start) / n);
+}"""
+    return helpers, dispatch
+
+
 def kernel(plan, mode='auto', *, parallel=False):
-    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused'):
-        raise ValueError('native target requires sum() in auto or fused mode')
+    learn = mode == 'learn'
+    if learn and not parallel:
+        raise ValueError('native learn requires --parallel')
+    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
+        raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
     plan.strategy('fused')  # Reject observable effects before generating code.
     body = []
     may_fail = False
@@ -74,8 +116,14 @@ def kernel(plan, mode='auto', *, parallel=False):
     if parallel:
         # A later multiply by zero can shrink the final bound even though
         # earlier operations may overflow. Never reorder such a pipeline.
-        policy = worker_policy(0 if may_fail else limit)
-        if not may_fail and limit >= 2 * CHUNK:
+        # Learning may sample smaller partitions than the conservative fixed policy.
+        policy = worker_policy(0 if may_fail else limit, CHUNK // 4 if learn else CHUNK)
+        if learn:
+            if may_fail or limit < 4096:
+                raise ValueError('native learning needs at least 4096 provably safe elements')
+            helpers, fast = adaptive_loop(fast)
+            policy += helpers
+        elif not may_fail and limit >= 2 * CHUNK:
             fast = ('static _Thread_local int repeated = 0;\n'
                     'int workers = axiom_workers(n, repeated);\n'
                     f'if (n >= {2 * CHUNK}) repeated = 1;\n'
@@ -92,6 +140,8 @@ def kernel(plan, mode='auto', *, parallel=False):
     else:
         code = (f'if (n <= {limit}ULL) {{\n' + indent(fast)
                 + '\n} else {\n' + indent(checked) + '\n}')
+    if learn:
+        code = 'axiom_last = -1;\n' + code
     return '''#include <stdint.h>
 #include <stddef.h>
 ''' + policy + '''

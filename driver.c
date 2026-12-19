@@ -1,10 +1,13 @@
-// Appended after axiom_sum by native.py. Read one JSON array of signed i32.
+// Appended after axiom_sum by native.py. Read one array, or one per line in stream mode.
 #include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+static int stream;
 
 static int space(int c) {
-    return c == ' ' || c == '\n' || c == '\r' || c == '\t';
+    return c == ' ' || (!stream && c == '\n') || c == '\r' || c == '\t';
 }
 
 static int skip(int c) {
@@ -34,12 +37,12 @@ static int integer(int *cursor, int32_t *out) {
     return 1;
 }
 
-int main(void) {
+static int record(int first, int stats) {
     int32_t *data = NULL;
     size_t n = 0, cap = 0;
     int status = 1;
     int64_t result;
-    if (skip(getchar()) != '[') goto invalid;
+    if (skip(first) != '[') goto invalid;
     int c = skip(getchar());
     if (c != ']') {
         for (;;) {
@@ -58,12 +61,24 @@ int main(void) {
             c = skip(getchar());
         }
     }
-    if (skip(getchar()) != EOF || ferror(stdin)) goto invalid;
+    c = skip(getchar());
+    if ((c != EOF && !(stream && c == '\n')) || ferror(stdin)) goto invalid;
     if (!axiom_sum(data, n, &result)) {
         fputs("i64 overflow: use the Python backend\n", stderr);
         goto done;
     }
     printf("%" PRId64 "\n", result);
+    if (stream) fflush(stdout);
+#ifdef AXIOM_LEARN
+    if (stats) {
+        const char *name = axiom_last < 0 ? "checked" : axiom_last == 0 ? "plain" :
+                           axiom_last == 1 ? "simd" : "parallel";
+        fprintf(stderr, "n=%zu mode=%s requested_threads=%d\n", n, name,
+                axiom_last > 1 ? axiom_last : 1);
+    }
+#else
+    (void)stats;
+#endif
     status = 0;
     goto done;
 invalid:
@@ -74,4 +89,24 @@ memory:
 done:
     free(data);
     return status;
+}
+
+int main(int argc, char **argv) {
+    int stats = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--stream")) stream = 1;
+#ifdef AXIOM_LEARN
+        else if (!strcmp(argv[i], "--stats")) stats = 1;
+#endif
+        else {
+            fprintf(stderr, "unsupported option: %s\n", argv[i]);
+            return 2;
+        }
+    }
+    if (!stream) return record(getchar(), stats);
+    int first;
+    while ((first = getchar()) != EOF) {
+        if (record(first, stats)) return 1;
+    }
+    return ferror(stdin) ? 1 : 0;
 }

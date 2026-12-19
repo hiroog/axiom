@@ -1,8 +1,29 @@
-# Axiom 0.3 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.4 ｜ 配列処理を最適化するコンパイラ
 
 Python 3.10 以降の標準ライブラリだけで動きます。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 実行前に型と最適化を確認する
+
+```sh
+python axiom.py check positive.ax
+python axiom.py check trace.ax
+python axiom.py check smallest.ax --mode learn
+```
+
+戻り値の型は省略できます。集約の途中で値を表示するには関数に `!io` を宣言します。
+
+```axiom
+fn inspect_values(data: [i32]) !io {
+    data.trace()
+        .map(x => x * 2)
+        .trace()
+        .sum()
+}
+```
+
+この例では表示順を守るため段階別に処理します。出力のない positive.ax は融合します。[型推論と副作用の検査](docs/analysis.md) で、2つの実行方式の違いを確認できます。
 
 ## ループ融合を試す
 

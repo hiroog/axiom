@@ -1,8 +1,19 @@
-# Axiom 0.4 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.5 ｜ 配列処理を最適化するコンパイラ
 
-Python 3.10 以降の標準ライブラリだけで動きます。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
+Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## ネイティブ実行ファイルを作る（Linux）
+
+```sh
+python axiom.py build positive.ax --target native -o positive
+echo '[-2,0,3,4]' | ./positive
+```
+
+結果は `14`。実行時にPythonは不要です。`--target c` ならCソースを標準出力に書き出します。対象は副作用のない集約式に限り、符号付き64ビットを超える計算はエラーになります。既定のPython版では多倍長整数が使えます。
+
+[ビルド方法・最適化の条件・実測結果](docs/native.md)
 
 ## 実行前に型と最適化を確認する
 

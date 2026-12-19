@@ -1,0 +1,86 @@
+"""Emit a fused reduction and a standalone C11 JSON driver."""
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from frontend import Reduction
+
+OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
+MAX = 2**63 - 1
+
+
+def kernel(plan, mode='auto'):
+    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused'):
+        raise ValueError('native target requires sum() in auto or fused mode')
+    plan.strategy('fused')  # Reject observable effects before generating code.
+    body = []
+    bound = 2**31
+    # A discarded element can contribute zero if every following map preserves
+    # zero. This form lets the C compiler vectorize the common filter/multiply sum.
+    mask_first = all(s.kind == 'filter' or s.op == '*' for s in plan.stages[1:])
+    for index, stage in enumerate(plan.stages):
+        literal = f'({stage.value}LL)'
+        if stage.kind == 'filter':
+            if index == 0 and mask_first:
+                body.append(f'x = (x {stage.op} {literal}) ? x : 0;')
+            else:
+                body.append(f'if (!(x {stage.op} {literal})) continue;')
+            continue
+        # Conservative absolute bound for every element that survived the filters.
+        magnitude = abs(stage.value)
+        bound = bound * magnitude if stage.op == '*' else bound + magnitude
+        if bound <= MAX:
+            body.append(f'x = x {stage.op} {literal};')
+        else:
+            op = OPS[stage.op]
+            body.append(f'if (__builtin_{op}_overflow(x, {literal}, &x)) return 0;')
+            bound = MAX + 1  # includes INT64_MIN
+
+    def loop(add):
+        lines = ['for (size_t i = 0; i < n; ++i) {', '    int64_t x = data[i];']
+        lines.extend('    ' + line for line in body + [add])
+        return '\n'.join(lines + ['}'])
+
+    checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
+    if bound == 0:
+        code = loop('total += x;')
+    elif bound > MAX:
+        code = checked
+    else:
+        # When n * bound fits, every partial sum fits too. Avoid multiplying in C.
+        code = (f'if (n <= {MAX // bound}ULL) {{\n' + indent(loop('total += x;'))
+                + '\n} else {\n' + indent(checked) + '\n}')
+    return '''#include <stdint.h>
+#include <stddef.h>
+
+int axiom_sum(const int32_t *data, size_t n, int64_t *out) {
+    int64_t total = 0;
+''' + indent(code) + '''
+    *out = total;
+    return 1;
+}
+'''
+
+
+def indent(code):
+    return '\n'.join('    ' + line for line in code.splitlines())
+
+
+def emit_c(plan, mode='auto'):
+    driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
+    return kernel(plan, mode) + '\n' + driver
+
+
+def build_native(code, output):
+    target = Path(output).absolute()
+    if target.exists() or target.is_symlink():
+        raise ValueError(f'output already exists: {target}')
+    with TemporaryDirectory(dir=target.parent) as directory:
+        binary = Path(directory) / 'program'
+        result = subprocess.run(['cc', '-std=c11', '-O3', '-x', 'c', '-', '-o', str(binary)],
+                                input=code, text=True, env=dict(os.environ, TMPDIR=directory))
+        if result.returncode:
+            raise ValueError('C compilation failed')
+        # Install only a complete binary, without replacing existing files.
+        os.link(binary, target)

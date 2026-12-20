@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import lcm
 
-from generalize import MAX_TERMS, Proposal, evaluate, proposals
+from generalize import MAX_TERMS, Proposal, evaluate, pair_limit, trials
 from polynomial import antidifference, display, horner
 from ranges import analyze, shifted_sum
 
@@ -134,6 +134,8 @@ class Piece:
     proof: str
     counterexample: tuple | None
     proposal: Proposal | None = None
+    attempts: int = 0
+    limit: int = 0
 
     def formula(self, name, render):
         return format_poly(self.coeffs, name, render)
@@ -159,6 +161,8 @@ class Discovery:
             origin = (f'samples from {p.start}: {list(p.samples)}'
                       if p.samples else 'reused rule (0 samples)')
             lines.append(f'[{p.lo}, {p.stop}) {origin}')
+            if p.attempts:
+                lines.append(f'  pair search: {p.attempts} tried, limit {p.limit}')
             if p.proposal:
                 u, v = p.proposal.weights
                 lines.append(f'  generalized: ({u}) * A + ({v}) * B')
@@ -184,15 +188,20 @@ class Discovery:
         return '\n'.join(lines)
 
 
-def generalize(rules, start, samples, reference, lo, stop):
-    for proposal in proposals(rules, start, samples):
+def generalize(rules, start, samples, reference, lo, stop, limit):
+    attempts = 0
+    for proposal in trials(rules, start, samples, limit):
+        attempts += 1
+        if proposal is None:
+            continue
         ok, proof = verify(proposal.coeffs, reference, lo, stop)
         if ok:
-            return Piece(lo, stop, start, samples, proposal.coeffs, proof, None, proposal)
-    return None
+            return Piece(lo, stop, start, samples, proposal.coeffs, proof, None,
+                         proposal, attempts, limit), attempts
+    return None, attempts
 
 
-def discover(graph, sample_fn, rules=()):
+def discover(graph, sample_fn, rules=(), *, history=()):
     if not graph.scalar:
         raise ValueError('discovery requires an i32 range function')
     live = graph.live()
@@ -209,6 +218,7 @@ def discover(graph, sample_fn, rules=()):
                 q, d = antidifference(poly)
                 sums[i] = (bounds, trim([Fraction(v, d) for v in shifted_sum(q, bounds)]))
         pieces = []
+        limit = pair_limit(history)
         for lo, stop in intervals(graph, live):
             reference = identity_for(graph, sums, lo)
             if rules:
@@ -220,9 +230,10 @@ def discover(graph, sample_fn, rules=()):
             count = min(5, stop-lo)
             start = max(lo, min(1, stop-count))
             samples = ()
+            attempts = 0
             if len(rules) >= 2 and stop-lo >= MAX_TERMS:
                 samples = (sample_fn(start), sample_fn(start+1))
-                hit = generalize(rules, start, samples, reference, lo, stop)
+                hit, attempts = generalize(rules, start, samples, reference, lo, stop, limit)
                 if hit:
                     pieces.append(hit)
                     continue
@@ -243,7 +254,8 @@ def discover(graph, sample_fn, rules=()):
                 ok, proof = verify(candidate, reference, lo, stop)
                 if not ok:
                     return Discovery((), f'counterexample at input {proof}')
-            pieces.append(Piece(lo, stop, start, samples, candidate, proof, rejected))
+            pieces.append(Piece(lo, stop, start, samples, candidate, proof, rejected,
+                                attempts=attempts, limit=limit))
         return Discovery(tuple(pieces))
     except BudgetExceeded as error:
         return Discovery((), str(error))

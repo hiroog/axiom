@@ -1,10 +1,19 @@
 """Fit a pair of saved polynomials using two consecutive observations."""
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import combinations, zip_longest
+from itertools import combinations, islice, zip_longest
+
+from _search_budget import main as search_budget
 
 MAX_TERMS = 9
 MAX_BASIS = 8
+WINDOW = 4
+
+
+def pair_limit(history):
+    # Optimistic start. Unknown outcomes count as hits.
+    recent = tuple(history[-WINDOW:])
+    return search_budget((1,) * (WINDOW - len(recent)) + recent)
 
 
 @dataclass(frozen=True)
@@ -22,6 +31,11 @@ def evaluate(poly, x):
 
 
 def proposals(rules, start, samples):
+    return (p for p in trials(rules, start, samples, pair_limit(())) if p is not None)
+
+
+def trials(rules, start, samples, limit):
+    """Yield once per attempted pair, including singular or trivial fits."""
     # Bound speculative work even for large, externally supplied rule files.
     basis = []
     for poly in reversed(rules):
@@ -31,17 +45,19 @@ def proposals(rules, start, samples):
                for c in poly):
             continue
         basis.append((poly, evaluate(poly, start), evaluate(poly, start+1)))
-        if len(basis) == MAX_BASIS:
+        if len(basis) == min(MAX_BASIS, limit + 1):
             break
 
     y, z = samples
-    for (p, a, b), (q, c, d) in combinations(basis, 2):
+    for (p, a, b), (q, c, d) in islice(combinations(basis, 2), limit):
         # Solve u*p + v*q at the two observations, using exact rationals.
         det = a*d - b*c
         if not det:
+            yield None
             continue
         u, v = Fraction(y*d-z*c, det), Fraction(a*z-b*y, det)
         if not u or not v:
+            yield None
             continue
         coeffs = [u*i + v*j for i, j in zip_longest(p, q, fillvalue=0)]
         while len(coeffs) > 1 and not coeffs[-1]:

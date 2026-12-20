@@ -1,0 +1,9 @@
+fn inverse(data: [i32]) -> int {
+    data
+        .map(x => x * 100000)
+        .map(x => x * 100000)
+        .filter(x => x >= 0)
+        .filter(x => x < 100)
+        .map(x => x + 1)
+        .sum()
+}

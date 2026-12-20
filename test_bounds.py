@@ -44,8 +44,12 @@ class BoundsTests(unittest.TestCase):
         self.assertNotIn('42LL', kernel(p))
 
     def test_no_retroactive_proof(self):
-        p = plan('.map(x => x * -2147483648).map(x => x * -2147483648)'
-                 '.filter(x => x == 0)')
+        maps = '.map(x => x * -2147483648).map(x => x * -2147483648)'
+        zeros = plan(maps + '.filter(x => x == 0)')
+        self.assertTrue(analyze_bounds(zeros).may_fail)
+        # Only after moving the equality to the input can we remove checks.
+        self.assertNotIn('__builtin_mul_overflow', kernel(zeros))
+        p = plan(maps + '.filter(x => x != 0)')
         self.assertTrue(analyze_bounds(p).may_fail)
         code = kernel(p, parallel=True)
         self.assertIn('__builtin_mul_overflow', code)

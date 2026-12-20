@@ -1,4 +1,4 @@
-# Axiom 0.23 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.24 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -18,6 +18,8 @@ python axiom.py check exact.ax --ir
 [連続する二乗の差](exact.ax) を関数と let に分けて書いても、auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
 
 [bounded.ax](bounded.ax) では、絞り込みから値域を推定し、不要な比較と乗算の桁あふれ検査を省きます。`python axiom.py check bounded.ax --ir` で各段階の根拠を確認できます。[値域解析と並列実行の実測](docs/bounds.md)
+
+さらに v0.24 では、計算後の条件から入力の範囲を逆算します。たとえば「2倍した結果が100未満」なら、入力が50未満のものだけを選べます。`python axiom.py check inverse.ax --ir` で変換を確認できます。[逆算の仕組みと実測](docs/pushdown.md)
 
 ## 変数と計算式を組み合わせる
 

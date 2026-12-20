@@ -1,4 +1,4 @@
-# Axiom 0.18 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.19 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## ソースを単語や記号に分ける
+
+```sh
+echo 'fn double(x: i32)' | python axiom.py tokens -
+python axiom.py tokens lexer.ax
+```
+
+1行目は7個のトークンを、種類・元の文字列・位置とともに JSON で返します。2行目では [Axiom で書いた文字分類器](lexer.ax) 自身を読みます。[字句解析の仕様と検証方法](docs/lexer.md)
 
 ## Axiom で自分のソースを読む（Python版）
 

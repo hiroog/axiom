@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 import re
 
 from conditions import CHAR, IF, literal, parse_if, render
+from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
 
@@ -190,45 +191,40 @@ class Graph:
         return '\n'.join(rows + [f'return %{self.result}'])
 
 
-def braces(source, bootstrap):
-    if bootstrap:
-        # The seed parser must work before _lexer.py has been generated.
-        for match in BRACE.finditer(source):
-            if match[0] in ('{', '}'):
-                yield match.start(), match[0]
-    else:
-        from lexer import tokenize
-        for token in tokenize(source, braces_only=True):
-            yield token.start, token.text
-
-
-def parse_ir(source, *, bootstrap=False):
-    """Collect signatures first, then type-check each body in its own scope."""
+def seed_signatures(source):
+    """Independent regex path for regenerating the lexer and compiler policy."""
     functions = {}
-    positions = braces(source, bootstrap)
     pos = len(source) - len(source.lstrip())
     while True:
         header = HEADER.match(source, pos)
         if not header:
-            raise ValueError(f'expected fn f(xs: [i32]) {{ xs... }} at character {pos+1}')
+            raise ValueError(f'expected function declaration at character {pos+1}')
         name = header['name']
         if name in functions:
             raise ValueError(f'duplicate function: {name}')
-        depth = 0
-        for offset, brace in positions:
-            depth += 1 if brace == '{' else -1
-            if depth == 0:
-                end = offset
-                break
+        depth = 1
+        for brace in BRACE.finditer(source, header.end()):
+            if brace[0] in ('{', '}'):
+                depth += 1 if brace[0] == '{' else -1
+                if not depth:
+                    break
         else:
             raise ValueError(f'missing closing brace for {name}')
-        functions[name] = (header, end)
-        pos = end + 1
+        result = header['result']
+        functions[name] = Signature(name, header['arg'], ''.join(header['input'].split()),
+                                    ''.join(result.split()) if result else None,
+                                    bool(header['io']), *position(source, pos),
+                                    header.end(), brace.start())
+        pos = brace.end()
         while pos < len(source) and source[pos].isspace():
             pos += 1
         if pos == len(source):
-            break
+            return functions
 
+
+def parse_ir(source, *, bootstrap=False):
+    """Collect signatures first, then type-check each body in its own scope."""
+    functions = seed_signatures(source) if bootstrap else signatures(source)
     multi = len(functions) > 1
     entry = 'main' if multi else next(iter(functions))
     if entry not in functions:
@@ -242,7 +238,7 @@ def parse_ir(source, *, bootstrap=False):
     def build(name, *, allow_io=True):
         if name not in functions:
             raise ValueError(f'undefined function: {name}')
-        if not allow_io and functions[name][0]['io']:
+        if not allow_io and functions[name].io:
             raise ValueError(f'call to {name} requires !io')
         if name in graphs:
             return graphs[name]
@@ -251,8 +247,7 @@ def parse_ir(source, *, bootstrap=False):
         if len(active) >= 64:
             raise ValueError('function nesting exceeds 64')
         active.append(name)
-        header, end = functions[name]
-        graph = parse_body(source, header, end, name == entry, multi, build, charge)
+        graph = parse_body(source, functions[name], name == entry, multi, build, charge)
         active.pop()
         graphs[name] = graph
         return graph
@@ -269,8 +264,9 @@ def parse_ir(source, *, bootstrap=False):
     return result
 
 
-def parse_body(source, header, end, entry, multi, build, charge):
-    dtype = ''.join(header['input'].split())
+def parse_body(source, header, entry, multi, build, charge):
+    dtype = header.input
+    end = header.body_end
     if entry and dtype not in ('i32', '[i32]', 'str'):
         raise ValueError('entry input must be i32, [i32] or str')
     text = dtype == 'str'
@@ -278,8 +274,8 @@ def parse_body(source, header, end, entry, multi, build, charge):
         raise ValueError('str is supported only on the entry function')
     scalar = dtype == 'i32'
     nodes = [Value('input', dtype)]
-    names = {header['arg']: 0}
-    pos = header.end()
+    names = {header.argument: 0}
+    pos = header.body_start
 
     def resolve(name):
         if name not in names:
@@ -302,7 +298,7 @@ def parse_body(source, header, end, entry, multi, build, charge):
 
     def inline(callee, arg):
         charge()
-        graph = build(callee, allow_io=bool(header['io']))
+        graph = build(callee, allow_io=header.io)
         expected = graph.values[0].dtype
         if nodes[arg].dtype != expected:
             raise ValueError(f'{callee} expects {expected}, got {nodes[arg].dtype}')
@@ -394,7 +390,7 @@ def parse_body(source, header, end, entry, multi, build, charge):
                 current = append(Value('take', '[i32]', (current,), count=int(digits)))
             else:
                 if match := TRACE.match(source, pos):
-                    if not header['io']:
+                    if not header.io:
                         raise ValueError('trace() requires !io before the function body')
                     stage = Stage('trace')
                 elif text and (match := CHAR_FILTER.match(source, pos)):
@@ -437,9 +433,9 @@ def parse_body(source, header, end, entry, multi, build, charge):
         current = append(Value('collect', result, (current,)))
     if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
         raise ValueError('expected a final sum() or sort().take(k)')
-    declared = header['result']
-    if declared and ''.join(declared.split()) != result:
-        raise ValueError(f'declared {declared}, inferred {result}')
+    declared = header.result
+    if declared and declared != result:
+        raise ValueError(f'{header.line}:{header.column}: {header.name}: declared {declared}, inferred {result}')
     return Graph(tuple(nodes), tuple(names.items()), current)
 
 

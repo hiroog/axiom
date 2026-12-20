@@ -9,6 +9,9 @@ DIGIT, NAME, SPACE, QUOTE = 1, 2, 3, 4
 KEYWORDS = {'fn', 'let', 'if', 'else'}
 PAIRS = {'->', '=>', '==', '!=', '>=', '<='}
 CHARACTER = re.compile(CHAR)
+# In function bodies only braces, quotes, newlines and invalid input need
+# individual attention when reading signatures. Never skip an unknown symbol.
+BODY_RUN = re.compile(r'[A-Za-z_0-9 \t\v\f+*!=<>()\[\]:,;.-]+')
 # Compute the Axiom classifier once per ASCII value, not once per occurrence.
 ASCII = {chr(i): lex_class(i) for i in range(128)}
 
@@ -23,13 +26,19 @@ class Token:
     column: int
 
 
-def tokenize(source, *, braces_only=False):
+def tokenize(source, *, braces_only=False, headers_only=False):
     """Scan once. Lines and columns start at one. CRLF is one line break."""
+    # In header mode, leave the body to the expression parser. Still scan
+    # literals and nested braces, but emit only the outer pair of braces.
+    depth = 0
     classify = ASCII.get
     i = line_start = 0
     line = 1
     size = len(source)
     while i < size:
+        if depth and (run := BODY_RUN.match(source, i)):
+            i = run.end()
+            continue
         c = source[i]
         group = classify(c)
         if group == SPACE:
@@ -47,7 +56,7 @@ def tokenize(source, *, braces_only=False):
         if group == NAME:
             while i < size and classify(source[i]) in (NAME, DIGIT):
                 i += 1
-            if braces_only:
+            if braces_only or depth:
                 continue
             kind = 'keyword' if source[start:i] in KEYWORDS else 'identifier'
         elif group == DIGIT:
@@ -69,5 +78,16 @@ def tokenize(source, *, braces_only=False):
             kind = 'punctuation'
         else:
             raise ValueError(f'{line}:{column}: unexpected character {c!r}')
+        if headers_only:
+            if c == '{':
+                depth += 1
+                if depth > 1:
+                    continue
+            elif c == '}' and depth:
+                depth -= 1
+                if depth:
+                    continue
+            elif depth:
+                continue
         if not braces_only or c in '{}':
             yield Token(kind, source[start:i], start, i, line, column)

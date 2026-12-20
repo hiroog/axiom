@@ -63,7 +63,7 @@ int main(void) {
     free(a);
     printf("%d %d %d %d %d %d %d\n", omp_get_num_procs(), axiom_workers(1048575,1),
            axiom_workers(1048576,1), axiom_workers(8388607,0), axiom_workers(8388608,0),
-           axiom_workers(2097152,1), axiom_workers(2147483648ULL,1));
+           axiom_workers(2097152,1), axiom_workers(2147483650ULL,1));
 }
 """
         exe = self.folder / 'sums'

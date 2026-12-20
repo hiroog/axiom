@@ -5,10 +5,10 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from bounds import MAX, analyze_bounds
 from frontend import Reduction
 
 OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
-MAX = 2**63 - 1
 CHUNK = 2**19
 COLD_MIN = 2**23
 
@@ -79,31 +79,30 @@ def kernel(plan, mode='auto', *, parallel=False):
         raise ValueError('native learn requires --parallel')
     if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
         raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
-    plan.strategy('fused')  # Reject observable effects before generating code.
+    proof = analyze_bounds(plan)
+    bound, may_fail = proof.bound, proof.may_fail
     body = []
-    may_fail = False
-    bound = 2**31
     # A discarded element can contribute zero if every following map preserves
     # zero. This form lets the C compiler vectorize the common filter/multiply sum.
     mask_first = all(s.kind == 'filter' or s.op == '*' for s in plan.stages[1:])
-    for index, stage in enumerate(plan.stages):
+    for index, (stage, step) in enumerate(zip(plan.stages, proof.steps)):
         literal = f'({stage.value}LL)'
         if stage.kind == 'filter':
+            if step.action == 'never':
+                body.append('continue;')
+                break
+            if step.action == 'always':
+                continue
             if index == 0 and mask_first:
                 body.append(f'x = (x {stage.op} {literal}) ? x : 0;')
             else:
                 body.append(f'if (!(x {stage.op} {literal})) continue;')
             continue
-        # Conservative absolute bound for every element that survived the filters.
-        magnitude = abs(stage.value)
-        bound = bound * magnitude if stage.op == '*' else bound + magnitude
-        if bound <= MAX:
+        if step.action == 'safe':
             body.append(f'x = x {stage.op} {literal};')
         else:
-            may_fail = True
             op = OPS[stage.op]
             body.append(f'if (__builtin_{op}_overflow(x, {literal}, &x)) return 0;')
-            bound = MAX + 1  # includes INT64_MIN
 
     def loop(add):
         lines = ['for (size_t i = 0; i < n; ++i) {', '    int64_t x = data[i];']
@@ -113,7 +112,7 @@ def kernel(plan, mode='auto', *, parallel=False):
     checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
     policy = ''
     fast = loop('total += x;')
-    limit = MAX // max(1, bound)
+    limit = proof.limit
     if parallel:
         # A later multiply by zero can shrink the final bound even though
         # earlier operations may overflow. Never reorder such a pipeline.

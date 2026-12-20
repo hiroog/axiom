@@ -1,0 +1,9 @@
+fn bounded(data: [i32]) -> int {
+    data
+        .filter(x => x >= -100)
+        .filter(x => x <= 100)
+        .filter(x => x < 101)
+        .map(x => x * 100000)
+        .map(x => x * 100000)
+        .sum()
+}

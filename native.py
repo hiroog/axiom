@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from aggregate import affine_sum
 from bounds import MAX, analyze_bounds, constant_sum
 from frontend import Graph, Reduction
-from segments import combine_sums
+from segments import Length, combine_sums
 from pushdown import pushdown
 
 OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
@@ -105,6 +105,34 @@ def element_body(plan, proof):
     return body
 
 
+def length_kernel(plan, learn, parallel):
+    # Horner evaluation with checked signed results. No input array is needed.
+    policy = worker_policy(0) if parallel else ''
+    reset = ''
+    if learn:
+        policy += Path(__file__).with_name('native_learning.c').read_text(encoding='utf-8')
+        reset = '    axiom_last = -1; axiom_phase = "direct";\n'
+    literals = ', '.join(f'({c}LL)' for c in plan.coefficients)
+    return """#include <stdint.h>
+#include <stddef.h>
+#define AX_LENGTH
+#define AX_ACCEPT(x) 1
+""" + policy + """
+static const int64_t ax_coeffs[] = {""" + literals + """};
+int axiom_sum(const int32_t *data, size_t n, int64_t *out) {
+    (void)data;
+""" + reset + """    size_t i = sizeof(ax_coeffs) / sizeof(ax_coeffs[0]);
+    int64_t result = ax_coeffs[--i];
+    while (i) {
+        if (__builtin_mul_overflow(result, n, &result)) return 0;
+        if (__builtin_add_overflow(result, ax_coeffs[--i], &result)) return 0;
+    }
+    *out = result;
+    return 1;
+}
+"""
+
+
 def native_plan(plan):
     if isinstance(plan, Graph):
         combined = combine_sums(plan)
@@ -120,8 +148,10 @@ def kernel(plan, mode='auto', *, parallel=False):
     learn = mode == 'learn'
     if learn and not parallel:
         raise ValueError('native learn requires --parallel')
-    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
+    if not isinstance(plan, (Reduction, Length)) or mode not in ('auto', 'fused', 'learn'):
         raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
+    if isinstance(plan, Length):
+        return length_kernel(plan, learn, parallel)
     plan = pushdown(plan)
     proof = analyze_bounds(plan)
     bound, may_fail = proof.bound, proof.may_fail
@@ -226,7 +256,7 @@ def exact_replay(plan):
     """Translate the original pure stages, retaining every filter in order."""
     lines = []
     limbs = 2
-    for stage in plan.stages:
+    for stage in (() if isinstance(plan, Length) else plan.stages):
         if stage.kind == 'filter':
             lines.append(f'if (!(ax_cmp(x, {stage.value}LL) {stage.op} 0)) continue;')
         elif stage.op == '*':
@@ -250,12 +280,12 @@ def emit_c(plan, mode='auto', *, parallel=False):
         profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
         source = ('#define _POSIX_C_SOURCE 200809L\n' + source
                   + f'\n#define AXIOM_KERNEL_ID "{key}"\n' + profile)
-    if not parallel:
+    if not parallel and not isinstance(plan, Length):
         optimized = pushdown(plan)
         count = constant_sum(optimized, analyze_bounds(optimized))
         if count:
             accept = ' && '.join(f'((x) {t.op} ({t.value}LL))' for t in count.tests)
-            source += f'\n#define AX_WEIGHT ({count.weight}LL)\n'
+            source += f'\nstatic const int64_t ax_coeffs[] = {{0LL, ({count.weight}LL)}};\n'
             source += f'#define AX_ACCEPT(x) ({accept or "1"})\n'
         else:
             source += '\n#define AX_BLOCK 16384\n'

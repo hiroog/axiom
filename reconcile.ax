@@ -1,0 +1,6 @@
+fn reconcile(data: [i32]) -> int {
+    let left = data.map(x => 2*x).filter(y => y < 11).sum()
+    let right = data.filter(x => x >= 6).map(x => x * 2).sum()
+    let whole = 2 * data.sum()
+    (left + right) * (left + right) - whole * whole
+}

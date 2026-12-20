@@ -1,0 +1,5 @@
+fn squared_fee(data: [i32]) -> int {
+    let billed = data.map(x => 3*x + 5).sum()
+    let base = data.map(x => 3*x).sum()
+    billed*billed - 2*billed*base + base*base
+}

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 
 from bounds import MAX, analyze_bounds
 from frontend import Reduction
+from pushdown import pushdown
 
 OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
 CHUNK = 2**19
@@ -79,6 +80,7 @@ def kernel(plan, mode='auto', *, parallel=False):
         raise ValueError('native learn requires --parallel')
     if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
         raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
+    plan = pushdown(plan)
     proof = analyze_bounds(plan)
     bound, may_fail = proof.bound, proof.may_fail
     body = []

@@ -2,6 +2,7 @@
 
 from conditions import render
 from frontend import Graph
+from pushdown import pushdown
 
 
 def lower(plan, mode):
@@ -10,6 +11,7 @@ def lower(plan, mode):
     staged = plan.strategy(mode) == 'staged'
     lines = ['def main(data):']
     if not staged:
+        plan = pushdown(plan)
         lines.extend(['    total = 0', '    for x in data:'])
     for stage in plan.stages:
         kind, op, value = stage.kind, stage.op, stage.value

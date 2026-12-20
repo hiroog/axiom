@@ -1,4 +1,4 @@
-# Axiom 0.16 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.17 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 条件から不要な判定を消す（Python版）
+
+```sh
+echo 4 | python axiom.py run conditions.ax
+python axiom.py check conditions.ax --ir
+```
+
+[条件分岐の例](conditions.ax) では、n が正だと分かった後の「n は0以下か」という判定を省きます。4を入力すると16になります。[if・else if・else の使い方と制限](docs/conditions.md)
 
 ## 関数を分けて書く
 

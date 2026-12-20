@@ -1,0 +1,142 @@
+"""Pure integer conditionals. Variables are slots in the enclosing IR node."""
+import operator
+import re
+from fractions import Fraction
+
+OPS = {'<': operator.lt, '<=': operator.le, '>': operator.gt,
+       '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
+NEGATE = {'<': '>=', '>=': '<', '>': '<=', '<=': '>', '==': '!=', '!=': '=='}
+IF = re.compile(r'if\s+([A-Za-z_]\w*)\s*(<=|>=|==|!=|<|>)\s*(-?[0-9]+)\s*\{\s*', re.ASCII)
+ATOM = re.compile(r'([A-Za-z_]\w*|-?[0-9]+)\s*', re.ASCII)
+BINARY = re.compile(r'([+*-])\s*', re.ASCII)
+END = re.compile(r'\}\s*', re.ASCII)
+ELSE = re.compile(r'else\b\s*', re.ASCII)
+BEGIN = re.compile(r'\{\s*', re.ASCII)
+MIN, MAX = -(2**31), 2**31-1
+
+
+def literal(token):
+    if len(token.lstrip('-')) > 10 or not MIN <= int(token) <= MAX:
+        raise ValueError('conditional literal must fit i32')
+    return int(token)
+
+
+def parse_if(source, pos, resolve, nodes):
+    slots = {}
+
+    def slot(name):
+        idx = resolve(name)
+        if nodes[idx].dtype not in ('int', 'i32'):
+            raise ValueError('if requires integer values')
+        return slots.setdefault(idx, len(slots))
+
+    def need(pattern, at, expected):
+        match = pattern.match(source, at)
+        if not match:
+            raise ValueError(f'expected {expected} at character {at+1}')
+        return match
+
+    def atom(at):
+        m = need(ATOM, at, 'integer or name')
+        if m[1][0] in '-0123456789':
+            return ('lit', literal(m[1])), m.end()
+        return ('ref', slot(m[1])), m.end()
+
+    def expr(at, depth):
+        if depth > 48:
+            raise ValueError('conditional nesting exceeds 48')
+        cond = IF.match(source, at)
+        if cond:
+            idx, op, k = slot(cond[1]), cond[2], literal(cond[3])
+            yes, at = expr(cond.end(), depth+1)
+            at = need(END, at, '}').end()
+            at = need(ELSE, at, 'else').end()
+            if IF.match(source, at):
+                no, at = expr(at, depth+1)
+            else:
+                at = need(BEGIN, at, '{').end()
+                no, at = expr(at, depth+1)
+                at = need(END, at, '}').end()
+            return ('if', idx, op, k, yes, no), at
+        left, at = atom(at)
+        if op := BINARY.match(source, at):
+            right, at = atom(op.end())
+            return (op[1], left, right), at
+        return left, at
+
+    tree, pos = expr(pos, 0)
+    return tree, tuple(slots), pos
+
+
+def restrict(domain, op, k):
+    """Intersect a closed integer interval with one fact, preserving holes."""
+    lo, hi, excluded = domain
+    if op in ('>', '>=', '=='):
+        lo = max(lo, k + (op == '>'))
+    if op in ('<', '<=', '=='):
+        hi = min(hi, k - (op == '<'))
+    if op == '!=':
+        excluded = excluded | {k}
+    while lo in excluded:
+        lo += 1
+    while hi in excluded:
+        hi -= 1
+    return (lo, hi, excluded) if lo <= hi else None
+
+
+def simplify(tree, facts):
+    if tree[0] != 'if':
+        return tree
+    _, idx, op, k, yes, no = tree
+    domain = facts.get(idx, (-float('inf'), float('inf'), frozenset()))
+    positive = restrict(domain, op, k)
+    negative = restrict(domain, NEGATE[op], k)
+    if positive is None:
+        return simplify(no, facts)
+    if negative is None:
+        return simplify(yes, facts)
+    a = simplify(yes, {**facts, idx: positive})
+    b = simplify(no, {**facts, idx: negative})
+    return a if a == b else ('if', idx, op, k, a, b)
+
+
+def render(node, term, optimize=True):
+    facts = {j: (MIN, MAX, frozenset()) for j, i in enumerate(node.inputs) if i == 0}
+    tree = simplify(node.condition, facts) if optimize else node.condition
+
+    def visit(t):
+        op = t[0]
+        if op == 'ref':
+            return term(node.inputs[t[1]])
+        if op == 'lit':
+            return str(t[1])
+        if op == 'if':
+            _, idx, cmp, k, yes, no = t
+            test = f'{term(node.inputs[idx])} {cmp} {k}'
+            return f'({visit(yes)} if {test} else {visit(no)})'
+        return f'({visit(t[1])} {op} {visit(t[2])})'
+
+    return visit(tree)
+
+
+def tests(tree):
+    if tree[0] == 'if':
+        _, idx, op, k, yes, no = tree
+        yield idx, op, k
+        yield from tests(yes)
+        yield from tests(no)
+
+
+def polynomial_at(node, at, values, arithmetic):
+    """Use the original tree. The caller split the domain at every input test."""
+    def visit(t):
+        op = t[0]
+        if op == 'lit':
+            return (Fraction(t[1]),)
+        if op == 'ref':
+            return values[node.inputs[t[1]]]
+        if op == 'if':
+            _, idx, cmp, k, yes, no = t
+            return visit(yes if OPS[cmp](at, k) else no)
+        return arithmetic(visit(t[1]), op, visit(t[2]))
+    return visit(node.condition)

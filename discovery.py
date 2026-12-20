@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import lcm
 
+from generalize import MAX_TERMS, Proposal, evaluate, proposals
 from polynomial import antidifference, display, horner
 from ranges import analyze, shifted_sum
 
@@ -59,13 +60,6 @@ def infer(start, values):
         order += 1
         basis = tuple(c/order for c in basis)
     return result
-
-
-def evaluate(poly, x):
-    value = 0
-    for c in reversed(poly):
-        value = value*x + c
-    return value
 
 
 def verify(candidate, reference, lo, stop):
@@ -139,12 +133,17 @@ class Piece:
     coeffs: tuple
     proof: str
     counterexample: tuple | None
+    proposal: Proposal | None = None
 
     def formula(self, name, render):
-        d = lcm(*(c.denominator for c in self.coeffs))
-        nums = tuple(int(c*d) for c in self.coeffs)
-        expr = render(nums, name)
-        return expr if d == 1 else f'({expr}) // {d}'
+        return format_poly(self.coeffs, name, render)
+
+
+def format_poly(coeffs, name, render):
+    d = lcm(*(c.denominator for c in coeffs))
+    nums = tuple(int(c*d) for c in coeffs)
+    expr = render(nums, name)
+    return expr if d == 1 else f'({expr}) // {d}'
 
 
 @dataclass(frozen=True)
@@ -160,6 +159,11 @@ class Discovery:
             origin = (f'samples from {p.start}: {list(p.samples)}'
                       if p.samples else 'reused rule (0 samples)')
             lines.append(f'[{p.lo}, {p.stop}) {origin}')
+            if p.proposal:
+                u, v = p.proposal.weights
+                lines.append(f'  generalized: ({u}) * A + ({v}) * B')
+                for label, poly in zip('AB', p.proposal.sources):
+                    lines.append(f'    {label} = {format_poly(poly, "n", display)}')
             if p.counterexample is not None:
                 x, guessed, actual = p.counterexample
                 lines.append(f'  rejected first candidate at input {x}: {guessed} != {actual}')
@@ -178,6 +182,14 @@ class Discovery:
                 lines.append(f'    if data < {p.stop}:')
                 lines.append(f'        return {expr}')
         return '\n'.join(lines)
+
+
+def generalize(rules, start, samples, reference, lo, stop):
+    for proposal in proposals(rules, start, samples):
+        ok, proof = verify(proposal.coeffs, reference, lo, stop)
+        if ok:
+            return Piece(lo, stop, start, samples, proposal.coeffs, proof, None, proposal)
+    return None
 
 
 def discover(graph, sample_fn, rules=()):
@@ -207,7 +219,14 @@ def discover(graph, sample_fn, rules=()):
                     continue
             count = min(5, stop-lo)
             start = max(lo, min(1, stop-count))
-            samples = tuple(sample_fn(start+j) for j in range(count))
+            samples = ()
+            if len(rules) >= 2 and stop-lo >= MAX_TERMS:
+                samples = (sample_fn(start), sample_fn(start+1))
+                hit = generalize(rules, start, samples, reference, lo, stop)
+                if hit:
+                    pieces.append(hit)
+                    continue
+            samples += tuple(sample_fn(start+j) for j in range(len(samples), count))
             candidate = infer(start, samples)
             ok, proof = verify(candidate, reference, lo, stop)
             rejected = None

@@ -190,11 +190,23 @@ class Graph:
         return '\n'.join(rows + [f'return %{self.result}'])
 
 
-def parse_ir(source):
+def braces(source, bootstrap):
+    if bootstrap:
+        # The seed parser must work before _lexer.py has been generated.
+        for match in BRACE.finditer(source):
+            if match[0] in ('{', '}'):
+                yield match.start(), match[0]
+    else:
+        from lexer import tokenize
+        for token in tokenize(source, braces_only=True):
+            yield token.start, token.text
+
+
+def parse_ir(source, *, bootstrap=False):
     """Collect signatures first, then type-check each body in its own scope."""
-    source = source.strip()
     functions = {}
-    pos = 0
+    positions = braces(source, bootstrap)
+    pos = len(source) - len(source.lstrip())
     while True:
         header = HEADER.match(source, pos)
         if not header:
@@ -202,13 +214,11 @@ def parse_ir(source):
         name = header['name']
         if name in functions:
             raise ValueError(f'duplicate function: {name}')
-        depth = 1
-        for brace in BRACE.finditer(source, header.end()):
-            if brace[0].startswith("'"):
-                continue
-            depth += 1 if brace[0] == '{' else -1
+        depth = 0
+        for offset, brace in positions:
+            depth += 1 if brace == '{' else -1
             if depth == 0:
-                end = brace.start()
+                end = offset
                 break
         else:
             raise ValueError(f'missing closing brace for {name}')

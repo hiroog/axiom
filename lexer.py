@@ -1,0 +1,73 @@
+"""Axiom source tokens with half-open code point spans."""
+from dataclasses import dataclass
+import re
+
+from conditions import CHAR
+from _lexer import main as lex_class
+
+DIGIT, NAME, SPACE, QUOTE = 1, 2, 3, 4
+KEYWORDS = {'fn', 'let', 'if', 'else'}
+PAIRS = {'->', '=>', '==', '!=', '>=', '<='}
+CHARACTER = re.compile(CHAR)
+# Compute the Axiom classifier once per ASCII value, not once per occurrence.
+ASCII = {chr(i): lex_class(i) for i in range(128)}
+
+
+@dataclass(frozen=True)
+class Token:
+    kind: str
+    text: str
+    start: int
+    end: int
+    line: int
+    column: int
+
+
+def tokenize(source, *, braces_only=False):
+    """Scan once. Lines and columns start at one. CRLF is one line break."""
+    classify = ASCII.get
+    i = line_start = 0
+    line = 1
+    size = len(source)
+    while i < size:
+        c = source[i]
+        group = classify(c)
+        if group == SPACE:
+            i += 1
+            if c in '\r\n':
+                if c == '\r' and source.startswith('\n', i):
+                    i += 1
+                line += 1
+                line_start = i
+            continue
+
+        start = i
+        column = start - line_start + 1
+        i += 1
+        if group == NAME:
+            while i < size and classify(source[i]) in (NAME, DIGIT):
+                i += 1
+            if braces_only:
+                continue
+            kind = 'keyword' if source[start:i] in KEYWORDS else 'identifier'
+        elif group == DIGIT:
+            while i < size and classify(source[i]) == DIGIT:
+                i += 1
+            kind = 'integer'
+        elif group == QUOTE:
+            match = CHARACTER.match(source, start)
+            if not match:
+                raise ValueError(f'{line}:{column}: invalid character literal')
+            i = match.end()
+            kind = 'character'
+        elif source[start:i+1] in PAIRS:
+            i += 1
+            kind = 'operator'
+        elif c in '+-*!=<>':
+            kind = 'operator'
+        elif c in '(){}[]:,;.':
+            kind = 'punctuation'
+        else:
+            raise ValueError(f'{line}:{column}: unexpected character {c!r}')
+        if not braces_only or c in '{}':
+            yield Token(kind, source[start:i], start, i, line, column)

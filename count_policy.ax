@@ -1,0 +1,26 @@
+fn count_policy(facts: [i32]) -> int {
+    let may_overflow = facts.filter(x => x == 1).sum()
+    let too_wide = facts.filter(x => x == 2).sum()
+    let no_steps = facts.filter(x => x == 3).sum()
+    let zero = facts.filter(x => x == 4).sum()
+    let varies = facts.filter(x => x == 5).sum()
+    let late_filter = facts.filter(x => x == 6).sum()
+    let single_input = facts.filter(x => x == 7).sum()
+    let filtered = facts.filter(x => x == 8).sum()
+
+    let keep = 0
+    let return_zero = 1
+    let use_length = 2
+    let count_value = 3
+    let count_matches = 4
+
+    if may_overflow != 0 { keep }
+    else if too_wide != 0 { keep }
+    else if no_steps != 0 { keep }
+    else if zero != 0 { return_zero }
+    else if varies != 0 { keep }
+    else if late_filter != 0 { keep }
+    else if single_input != 0 { count_value }
+    else if filtered != 0 { count_matches }
+    else { use_length }
+}

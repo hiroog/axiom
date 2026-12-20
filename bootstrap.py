@@ -5,6 +5,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from bounds import Choice, Fact
 from frontend import parse_ir
 from ranges import lower_range
 from fusion import lower
@@ -13,13 +14,38 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / '_search_budget.py'
 LEXER = ROOT / '_lexer.py'
 SYMBOLS = ROOT / '_symbols.py'
-COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'), (OUTPUT, 'search_budget.ax'))
+POLICY = ROOT / '_count_policy.py'
+COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'),
+              (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
+
+
+def seed_count(facts):
+    # Independent reference for the first build and exhaustive comparison.
+    if {Fact.MAY_OVERFLOW, Fact.TOO_WIDE, Fact.NO_STEPS}.intersection(facts):
+        return Choice.KEEP
+    if Fact.ZERO in facts:
+        return Choice.RETURN_ZERO
+    if Fact.VARIES in facts or Fact.LATE_FILTER in facts:
+        return Choice.KEEP
+    if Fact.SINGLE_INPUT in facts:
+        return Choice.COUNT_VALUE
+    return Choice.COUNT_MATCHES if Fact.FILTERED in facts else Choice.USE_LENGTH
+
+
+def verify_policy(rule):
+    for mask in range(1 << len(Fact)):
+        facts = tuple(f.value for i, f in enumerate(Fact) if mask & (1 << i))
+        if rule(facts) != seed_count(facts):
+            raise ValueError(f'count policy mismatch for facts {facts}')
 
 
 def compile_component(name, seed):
     source = (ROOT / name).read_text(encoding='utf-8')
     graph = parse_ir(source, bootstrap=seed)
-    body = lower_range(graph, 'auto') if graph.scalar else lower(graph.optimize(), 'auto')
+    if graph.scalar:
+        body = lower_range(graph, 'auto')
+    else:
+        body = lower(graph.optimize(), 'auto', count_rule=seed_count if seed else None)
     return f'# Generated from {name} by python bootstrap.py\n{body}\n'
 
 
@@ -33,7 +59,9 @@ def generate_lexer():
 
 def check_second_build(folder):
     # This process imports only the newly built tables, never stale installed copies.
+    from _count_policy import main as count_rule
     from lexer import classes, symbols
+    verify_policy(count_rule)
     for table in (classes, symbols):
         expected, actual = table(True), table(False)
         for i in range(128):
@@ -81,4 +109,5 @@ if __name__ == '__main__':
         else:
             path.write_bytes(contents)
     if args.check:
-        print(f'bootstrap: {len(files)} components identical across both builds and disk')
+        print(f'bootstrap: {len(files)} components identical across both builds and disk, '
+              f'{1 << len(Fact)} count decisions verified')

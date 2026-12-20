@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from bootstrap import LEXER, SYMBOLS, OUTPUT, ROOT, generate_lexer
+from bootstrap import LEXER, SYMBOLS, POLICY, OUTPUT, ROOT, generate_lexer
 from frontend import parse_ir
 from lexer import tokenize
 from ranges import lower_range
@@ -93,10 +93,10 @@ class LexerTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             for name in ('bootstrap.py','lexer.py','frontend.py','signatures.py','polynomial.py','conditions.py',
                          'ranges.py','pushdown.py','bounds.py','aggregate.py','identities.py',
-                         'segments.py','fusion.py','lexer.ax','symbols.ax','search_budget.ax'):
+                         'segments.py','fusion.py','lexer.ax','symbols.ax','count_policy.ax','search_budget.ax'):
                 shutil.copy(ROOT/name, folder)
             subprocess.run([sys.executable, 'bootstrap.py'], cwd=folder, check=True)
-            for generated in (LEXER, SYMBOLS, OUTPUT):
+            for generated in (LEXER, SYMBOLS, POLICY, OUTPUT):
                 self.assertEqual((Path(folder)/generated.name).read_bytes(), generated.read_bytes())
             # A stale generated module must neither be imported nor silently
             # accepted during a check. The seed must be able to repair it.
@@ -110,13 +110,24 @@ class LexerTests(unittest.TestCase):
             subprocess.run(cmd, cwd=folder, check=True)
             self.assertEqual(symbols.read_bytes(), SYMBOLS.read_bytes())
 
+            # An unsafe rule must not replace any working component.
+            policy = Path(folder)/'count_policy.ax'
+            original = policy.read_text()
+            policy.write_text(original.replace('may_overflow != 0 { keep }',
+                                               'may_overflow != 0 { return_zero }'))
+            rejected = subprocess.run(cmd, cwd=folder, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('count policy mismatch', rejected.stderr)
+            self.assertEqual((Path(folder)/POLICY.name).read_bytes(), POLICY.read_bytes())
+            policy.write_text(original)
+
             # A grammar disagreement must fail before updating any artifact.
             rules = Path(folder)/'symbols.ax'
             rules.write_text(rules.read_text().replace("'*' { 2 }", "'*' { 1 }"))
             rejected = subprocess.run(cmd, cwd=folder, capture_output=True, text=True)
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn('symbols mismatch for ASCII 42', rejected.stderr)
-            for generated in (LEXER, SYMBOLS, OUTPUT):
+            for generated in (LEXER, SYMBOLS, POLICY, OUTPUT):
                 self.assertEqual((Path(folder)/generated.name).read_bytes(), generated.read_bytes())
         self.assertEqual(LEXER.read_text(), generate_lexer())
         normal = lower_range(parse_ir((ROOT/'lexer.ax').read_text()), 'auto')

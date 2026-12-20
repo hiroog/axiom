@@ -1,4 +1,4 @@
-# Axiom 0.11 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.12 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,16 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 例から式を見つけ、反例を探す（Python版・実験機能）
+
+```sh
+python axiom.py check pattern.ax --mode discover --ir
+python axiom.py check misleading.ax --mode discover
+python axiom.py build cancellation.ax --mode discover
+```
+
+3、8、15、24、35 から n² + 2n を推定し、元の式と一致する入力範囲を検査します。2番目の例では、最初の5点だけだと誤る候補を入力6で棄却します。コンパイル時間と実行時間の両方を [検証手順と実測結果](docs/discovery.md) に記載しています。
 
 ## 多項式の和を自動で導く（Python版）
 

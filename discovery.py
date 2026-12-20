@@ -1,0 +1,207 @@
+"""Infer piecewise formulas from exact examples, then independently check them."""
+from dataclasses import dataclass
+from fractions import Fraction
+from math import lcm
+
+from polynomial import antidifference, display, horner
+from ranges import analyze, shifted_sum
+
+MIN_INPUT, STOP = -(2**31), 2**31
+MAX_DEGREE = 32
+MAX_PIECES = 32
+MAX_BITS = 8192
+
+
+class BudgetExceeded(Exception):
+    """Use the ordinary range backend when discovery would be too expensive."""
+
+
+def trim(coeffs):
+    while len(coeffs) > 1 and not coeffs[-1]:
+        coeffs.pop()
+    if len(coeffs) > MAX_DEGREE + 1:
+        raise BudgetExceeded('degree exceeds 32')
+    if any(max(c.numerator.bit_length(), c.denominator.bit_length()) > MAX_BITS
+           for c in coeffs):
+        raise BudgetExceeded('coefficient budget exceeded')
+    return tuple(coeffs)
+
+
+def arithmetic(a, op, b):
+    if op == '*':
+        if len(a) + len(b) - 2 > MAX_DEGREE:
+            raise BudgetExceeded('product degree exceeds 32')
+        out = [Fraction(0)] * (len(a) + len(b) - 1)
+        for i, x in enumerate(a):
+            for j, y in enumerate(b):
+                out[i+j] += x*y
+    else:
+        out = list(a) + [Fraction(0)] * max(0, len(b) - len(a))
+        for j, y in enumerate(b):
+            out[j] += y if op == '+' else -y
+    return trim(out)
+
+
+def infer(start, values):
+    """Newton forward differences, given only consecutive integer observations."""
+    if not values:
+        raise ValueError('need at least one observation')
+    row = list(values)
+    result = (Fraction(0),)
+    basis = (Fraction(1),)
+    order = 0
+    while row:
+        result = arithmetic(result, '+', tuple(c*row[0] for c in basis))
+        row = [y-x for x, y in zip(row, row[1:])]
+        if not any(row):
+            break
+        basis = arithmetic(basis, '*', (Fraction(-start-order), Fraction(1)))
+        order += 1
+        basis = tuple(c/order for c in basis)
+    return result
+
+
+def evaluate(poly, x):
+    value = 0
+    for c in reversed(poly):
+        value = value*x + c
+    return value
+
+
+def verify(candidate, reference, lo, stop):
+    """Coefficient identity, or exhaustive equality on a finite short interval."""
+    if candidate == reference:
+        return True, 'identity'
+    # A nonzero degree-d difference has at most d distinct roots.
+    for x in range(lo, min(stop, lo + max(len(candidate), len(reference)))):
+        if evaluate(candidate, x) != evaluate(reference, x):
+            return False, x
+    return True, 'exhaustive'
+
+
+def intervals(graph, live):
+    cuts = {MIN_INPUT, STOP}
+    for i in live:
+        node = graph.values[i]
+        if node.kind != 'range':
+            continue
+        lo, hi = node.bounds
+        if lo.dynamic == hi.dynamic:
+            continue
+        # Nonempty exactly when hi > lo.
+        cut = lo.offset-hi.offset+1 if hi.dynamic else hi.offset-lo.offset
+        if MIN_INPUT < cut < STOP:
+            cuts.add(cut)
+    if len(cuts)-1 > MAX_PIECES:
+        raise BudgetExceeded('more than 32 intervals')
+    ordered = sorted(cuts)
+    return list(zip(ordered, ordered[1:]))
+
+
+def identity_for(graph, sums, at):
+    """Build the reference polynomial from IR, without the sample values."""
+    values = {}
+    live = graph.live()
+    for i, node in enumerate(graph.values):
+        if i not in live:
+            continue
+        if i in sums:
+            (lo, hi), poly = sums[i]
+            nonempty = hi.dynamic*at + hi.offset > lo.dynamic*at + lo.offset
+            values[i] = poly if nonempty else (Fraction(0),)
+        elif node.kind in ('+', '-', '*') and node.inputs[0] in values and node.inputs[1] in values:
+            left, right = node.inputs
+            values[i] = arithmetic(values[left], node.kind, values[right])
+    return values[graph.result]
+
+
+@dataclass(frozen=True)
+class Piece:
+    lo: int
+    stop: int
+    start: int
+    samples: tuple
+    coeffs: tuple
+    proof: str
+    counterexample: tuple | None
+
+    def formula(self, name, render):
+        d = lcm(*(c.denominator for c in self.coeffs))
+        nums = tuple(int(c*d) for c in self.coeffs)
+        expr = render(nums, name)
+        return expr if d == 1 else f'({expr}) // {d}'
+
+
+@dataclass(frozen=True)
+class Discovery:
+    pieces: tuple
+    fallback: str = ''
+
+    def report(self):
+        if self.fallback:
+            return 'fallback: ' + self.fallback
+        lines = []
+        for p in self.pieces:
+            lines.append(f'[{p.lo}, {p.stop}) samples from {p.start}: {list(p.samples)}')
+            if p.counterexample is not None:
+                x, guessed, actual = p.counterexample
+                lines.append(f'  rejected first candidate at input {x}: {guessed} != {actual}')
+            lines.append(f'  verified ({p.proof}): {p.formula("n", display)}')
+        return '\n'.join(lines)
+
+    def emit(self):
+        if not self.pieces:
+            raise ValueError('cannot emit unverified candidate')
+        lines = ['def main(data):']
+        for p in self.pieces:
+            expr = p.formula('data', horner)
+            if p.stop == STOP:
+                lines.append(f'    return {expr}')
+            else:
+                lines.append(f'    if data < {p.stop}:')
+                lines.append(f'        return {expr}')
+        return '\n'.join(lines)
+
+
+def discover(graph, sample_fn):
+    if not graph.scalar:
+        raise ValueError('discovery requires an i32 range function')
+    live = graph.live()
+    try:
+        if len(graph.values) > 256:
+            raise BudgetExceeded('more than 256 IR values')
+        arrays, _ = analyze(graph)
+        sums = {}
+        for i in live:
+            node = graph.values[i]
+            if node.kind == 'sum':
+                src, poly = arrays[node.inputs[0]]
+                bounds = graph.values[src].bounds
+                q, d = antidifference(poly)
+                sums[i] = (bounds, trim([Fraction(v, d) for v in shifted_sum(q, bounds)]))
+        pieces = []
+        for lo, stop in intervals(graph, live):
+            reference = identity_for(graph, sums, lo)
+            count = min(5, stop-lo)
+            start = max(lo, min(1, stop-count))
+            samples = tuple(sample_fn(start+j) for j in range(count))
+            candidate = infer(start, samples)
+            ok, proof = verify(candidate, reference, lo, stop)
+            rejected = None
+            if not ok:
+                # Prefer the next unseen input when it illustrates the mismatch.
+                x = start + count
+                if x >= stop or evaluate(candidate, x) == evaluate(reference, x):
+                    x = proof
+                rejected = (x, evaluate(candidate, x), evaluate(reference, x))
+                count = min(len(reference), stop-lo)
+                start = max(lo, min(1, stop-count))
+                samples = tuple(sample_fn(start+j) for j in range(count))
+                candidate = infer(start, samples)
+                ok, proof = verify(candidate, reference, lo, stop)
+                if not ok:
+                    return Discovery((), f'counterexample at input {proof}')
+            pieces.append(Piece(lo, stop, start, samples, candidate, proof, rejected))
+        return Discovery(tuple(pieces))
+    except BudgetExceeded as error:
+        return Discovery((), str(error))

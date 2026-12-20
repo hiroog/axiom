@@ -1,0 +1,9 @@
+program,mode,compile_us,call_ns
+pattern.ax,auto,614.91,281.02
+pattern.ax,discover,1534.43,100.36
+squares.ax,auto,820.87,298.17
+squares.ax,discover,1829.58,175.27
+cancellation.ax,auto,776.24,572.20
+cancellation.ax,discover,1593.25,77.99
+misleading.ax,auto,886.89,346.13
+misleading.ax,discover,2025.91,222.56

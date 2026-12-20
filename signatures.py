@@ -23,11 +23,12 @@ def position(source, offset):
 
 
 class Reader:
-    def __init__(self, source):
+    def __init__(self, source, bodies):
         # bootstrap.py must still be able to import Signature without _lexer.py.
         from lexer import tokenize
         self.source = source
-        self.tokens = tokenize(source, headers_only=True)
+        self.bodies = bodies
+        self.tokens = tokenize(source, headers_only=bodies is None)
         self.current = next(self.tokens, None)
 
     def fail(self, expected):
@@ -89,6 +90,18 @@ class Reader:
         body_start = body_end = None
         if self.current is not None or not allow_fragment:
             opening = self.take('{')
+            if self.bodies is not None:
+                depth = 1
+                body = []
+                while self.current is not None:
+                    if self.at('{'):
+                        depth += 1
+                    elif self.at('}'):
+                        depth -= 1
+                        if not depth:
+                            break
+                    body.append(self.take())
+                self.bodies[name] = body
             if self.current is None:
                 self.fail(f"closing brace for {name} opened at {opening.line}:{opening.column}")
             body_end = self.take('}').start
@@ -100,8 +113,8 @@ class Reader:
 SPACE = re.compile(r'\s*', re.ASCII)
 
 
-def signatures(source, *, allow_fragment=False):
-    reader = Reader(source)
+def signatures(source, *, allow_fragment=False, bodies=None):
+    reader = Reader(source, bodies)
     table = {}
     while True:
         sig = reader.declaration(allow_fragment and not table)

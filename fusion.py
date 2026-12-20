@@ -40,6 +40,9 @@ def lower_graph(graph, mode):
     for i, node in enumerate(graph.values):
         if i == 0 or i not in live:
             continue
+        if node.kind == 'literal':
+            lines.append(f'    v{i} = {node.integer}')
+            continue
         src = f'v{node.inputs[0]}'
         if node.kind == 'chars':
             expr = f'[ord(c) for c in {src}]'
@@ -110,6 +113,9 @@ def fuse_branches(graph):
             continue
         if i in products:
             continue
+        if node.kind == 'literal':
+            finish.append(f'v{i} = {node.integer}')
+            continue
         if node.kind == 'if':
             expr = render(node, lambda j: f'v{j}')
             finish.append(f'v{i} = {expr}')
@@ -156,7 +162,7 @@ def fuse_branches(graph):
             stmt = f'v{i} = {term}'
             values[i] = (f'v{i}', guard)
         loop.append(f'if {guard}: {stmt}' if guard else stmt)
-    body = init + ['for x in data:'] + ['    ' + s for s in loop]
+    body = init + (['for x in data:'] + ['    ' + s for s in loop] if loop else [])
     # Parent maps always precede their children, even if sums were bound in
     # reverse order. Derive their totals in map order before scalar expressions.
     for idx in sorted(products, key=lambda i: graph.values[i].inputs[0]):

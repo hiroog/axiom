@@ -123,7 +123,9 @@ def identity_for(graph, sums, at):
     for i, node in enumerate(graph.values):
         if i not in live:
             continue
-        if i in sums:
+        if node.kind == 'literal':
+            values[i] = (Fraction(node.integer),)
+        elif i in sums:
             (lo, hi), poly = sums[i]
             nonempty = hi.dynamic*at + hi.offset > lo.dynamic*at + lo.offset
             values[i] = poly if nonempty else (Fraction(0),)

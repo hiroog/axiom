@@ -43,7 +43,7 @@ echo 'fn double(x i32)' | python axiom.py signatures -
 
 ## コンパイラ内での利用
 
-通常の check、run、build も [signatures.py](../signatures.py) を通ります。字句解析器は見出しと本体の外側の波括弧を渡し、本体の中では入れ子、改行、文字定数、未知の文字を検査します。式の解析には引き続き既存の処理を使います。生成済みの文字分類器がなくても再ビルドできるよう、再生成用には従来の正規表現を残しました。
+通常の check、run、build も [signatures.py](../signatures.py) を通ります。字句解析器は見出しと本体の外側の波括弧を渡し、本体の中では入れ子、改行、文字定数、未知の文字を検査します。v0.21 では通常のコンパイル時に[変数と式](expressions.md)のトークンも保持します。生成済みの文字分類器がなくても再ビルドできるよう、再生成用には従来の正規表現を残しました。
 
 ```sh
 python -m unittest test_signatures test_lexer

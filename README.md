@@ -1,4 +1,4 @@
-# Axiom 0.20 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.21 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 変数と計算式を組み合わせる
+
+```sh
+echo '[-2,3,4]' | python axiom.py run expressions.ax
+python axiom.py check expressions.ax --ir
+```
+
+[サンプル](expressions.ax) の `total + 2 * bonus` は19になります。括弧を付けた `(total + 2) * bonus` は49です。[演算の優先順位・計算の共有・制限](docs/expressions.md)
 
 ## 関数名・引数・型を取り出す
 

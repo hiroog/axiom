@@ -1,9 +1,10 @@
 """Axiom source tokens with half-open code point spans."""
 from dataclasses import dataclass
+from functools import lru_cache
 import re
+import string
 
 from conditions import CHAR
-from _lexer import main as lex_class
 
 DIGIT, NAME, SPACE, QUOTE = 1, 2, 3, 4
 KEYWORDS = {'fn', 'let', 'if', 'else'}
@@ -12,8 +13,20 @@ CHARACTER = re.compile(CHAR)
 # In function bodies only braces, quotes, newlines and invalid input need
 # individual attention when reading signatures. Never skip an unknown symbol.
 BODY_RUN = re.compile(r'[A-Za-z_0-9 \t\v\f+*!=<>()\[\]:,;.-]+')
+
+
 # Compute the Axiom classifier once per ASCII value, not once per occurrence.
-ASCII = {chr(i): lex_class(i) for i in range(128)}
+@lru_cache(maxsize=2)
+def classes(seed):
+    if seed:
+        # Regeneration must work without the generated classifier.
+        table = dict.fromkeys(string.ascii_letters + '_', NAME)
+        table.update(dict.fromkeys(string.digits, DIGIT))
+        table.update(dict.fromkeys(string.whitespace, SPACE))
+        table[chr(39)] = QUOTE
+        return table
+    from _lexer import main as lex_class
+    return {chr(i): lex_class(i) for i in range(128)}
 
 
 @dataclass(frozen=True)
@@ -26,12 +39,12 @@ class Token:
     column: int
 
 
-def tokenize(source, *, braces_only=False, headers_only=False):
+def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
     """Scan once. Lines and columns start at one. CRLF is one line break."""
     # In header mode, leave the body to the expression parser. Still scan
     # literals and nested braces, but emit only the outer pair of braces.
     depth = 0
-    classify = ASCII.get
+    classify = classes(seed).get
     i = line_start = 0
     line = 1
     size = len(source)

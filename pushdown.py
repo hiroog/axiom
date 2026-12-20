@@ -1,10 +1,9 @@
 """Move comparisons on affine expressions to the original i32 input."""
-from conditions import OPS, restrict
+from conditions import FLIP, OPS, restrict
 from frontend import Reduction, Stage
 
 INPUT = (-2**31, 2**31 - 1, frozenset())
 NEVER = Stage('filter', '<', INPUT[0])
-FLIP = {'<': '>', '>': '<', '<=': '>=', '>=': '<=', '==': '==', '!=': '!='}
 
 
 def inverse(a, b, op, k):

@@ -5,12 +5,13 @@ from fractions import Fraction
 
 OPS = {'<': operator.lt, '<=': operator.le, '>': operator.gt,
        '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
+FLIP = {'<': '>', '>': '<', '<=': '>=', '>=': '<=', '==': '==', '!=': '!='}
 NEGATE = {'<': '>=', '>=': '<', '>': '<=', '<=': '>', '==': '!=', '!=': '=='}
 CHAR = r"'(?:[^'\\\r\n]|\\[nrtvf0'\\])'"
 NUMBER = rf"(?:-?[0-9]+|{CHAR})"
 ESCAPES = {'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', 'f': '\f',
            '0': '\0', "'": "'", '\\': '\\'}
-IF = re.compile(r'if\s+([A-Za-z_]\w*)\s*(<=|>=|==|!=|<|>)\s*(' + NUMBER + r')\s*\{\s*', re.ASCII)
+IF = re.compile(r'if\s+([A-Za-z_]\w*)\s*(<=|>=|==|!=|<|>)\s*(' + NUMBER + r'|[A-Za-z_]\w*)\s*\{\s*', re.ASCII)
 ATOM = re.compile(r'([A-Za-z_]\w*|' + NUMBER + r')\s*', re.ASCII)
 BINARY = re.compile(r'([+*-])\s*', re.ASCII)
 END = re.compile(r'\}\s*', re.ASCII)
@@ -84,7 +85,8 @@ def parse_token_if(peek, take, fail, resolve, nodes, priority):
         op = take()
         if op.text not in OPS:
             fail('expected comparison', op)
-        k = number(take())
+        rhs = atom()
+        k = rhs[1] if rhs[0] == 'lit' else rhs
         take('{')
         yes = branch(depth+1)
         take('}')
@@ -128,7 +130,9 @@ def parse_if(source, pos, resolve, nodes):
             raise ValueError('conditional nesting exceeds 48')
         cond = IF.match(source, at)
         if cond:
-            idx, op, k = slot(cond[1]), cond[2], literal(cond[3])
+            idx, op = slot(cond[1]), cond[2]
+            rhs = cond[3]
+            k = literal(rhs) if rhs[0] in "'-0123456789" else ('ref', slot(rhs))
             yes, at = expr(cond.end(), depth+1)
             at = need(END, at, '}').end()
             at = need(ELSE, at, 'else').end()
@@ -169,15 +173,26 @@ def simplify(tree, facts):
     if tree[0] != 'if':
         return tree
     _, idx, op, k, yes, no = tree
-    domain = facts.get(idx, (-float('inf'), float('inf'), frozenset()))
-    positive = restrict(domain, op, k)
-    negative = restrict(domain, NEGATE[op], k)
+    if isinstance(k, tuple):
+        # Track the sign of the difference using one key for both operand orders.
+        other = k[1]
+        if idx == other:
+            return simplify(yes if OPS[op](0, 0) else no, facts)
+        key = (min(idx, other), max(idx, other))
+        relation = op if idx < other else FLIP[op]
+        domain = facts.get(key, (-1, 1, frozenset()))
+        threshold = 0
+    else:
+        key, relation, threshold = idx, op, k
+        domain = facts.get(key, (-float('inf'), float('inf'), frozenset()))
+    positive = restrict(domain, relation, threshold)
+    negative = restrict(domain, NEGATE[relation], threshold)
     if positive is None:
         return simplify(no, facts)
     if negative is None:
         return simplify(yes, facts)
-    a = simplify(yes, {**facts, idx: positive})
-    b = simplify(no, {**facts, idx: negative})
+    a = simplify(yes, {**facts, key: positive})
+    b = simplify(no, {**facts, key: negative})
     return a if a == b else ('if', idx, op, k, a, b)
 
 
@@ -195,7 +210,8 @@ def render(node, term, optimize=True, *, input_i32=False):
             return str(t[1])
         if op == 'if':
             _, idx, cmp, k, yes, no = t
-            test = f'{term(node.inputs[idx])} {cmp} {k}'
+            rhs = term(node.inputs[k[1]]) if isinstance(k, tuple) else str(k)
+            test = f'{term(node.inputs[idx])} {cmp} {rhs}'
             return f'({visit(yes)} if {test} else {visit(no)})'
         return f'({visit(t[1])} {op} {visit(t[2])})'
 

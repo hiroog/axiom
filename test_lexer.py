@@ -110,6 +110,16 @@ class LexerTests(unittest.TestCase):
             subprocess.run(cmd, cwd=folder, check=True)
             self.assertEqual(symbols.read_bytes(), SYMBOLS.read_bytes())
 
+            fit = Path(folder)/'interval_fit.ax'
+            original = fit.read_text()
+            fit.write_text(original.replace('hi > maximum', 'hi >= maximum'))
+            rejected = subprocess.run(cmd, cwd=folder, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('interval_fit mismatch', rejected.stderr)
+            fit.write_text(original)
+            for generated, _ in COMPONENTS:
+                self.assertEqual((Path(folder)/generated.name).read_bytes(), generated.read_bytes())
+
             interval = Path(folder)/'endpoint.ax'
             original = interval.read_text()
             interval.write_text(original.replace('scale < 0', 'scale > 0'))

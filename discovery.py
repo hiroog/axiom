@@ -95,7 +95,7 @@ def intervals(graph, live):
         node = graph.values[i]
         if node.kind == 'if':
             for idx, op, k in tests(node.condition):
-                if node.inputs[idx] != 0:
+                if isinstance(k, tuple) or node.inputs[idx] != 0:
                     raise BudgetExceeded('conditional on a computed value')
                 if op in ('<', '>=', '==', '!='):
                     cuts.add(k)

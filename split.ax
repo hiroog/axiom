@@ -1,0 +1,5 @@
+fn split(data: [i32]) -> int {
+    let low = data.map(x => x * 2).filter(y => y < 11).sum()
+    let high = data.filter(x => x >= 6).map(x => x * 2).sum()
+    low + high
+}

@@ -7,7 +7,8 @@ from tempfile import TemporaryDirectory
 
 from aggregate import affine_sum
 from bounds import MAX, analyze_bounds, constant_sum
-from frontend import Reduction
+from frontend import Graph, Reduction
+from segments import combine_sums
 from pushdown import pushdown
 
 OPS = {'+': 'add', '-': 'sub', '*': 'mul'}
@@ -104,7 +105,18 @@ def element_body(plan, proof):
     return body
 
 
+def native_plan(plan):
+    if isinstance(plan, Graph):
+        combined = combine_sums(plan)
+        reduced = combined.reduction() if combined else None
+        if reduced is None:
+            raise ValueError('native target requires one linear reduction; use --target python')
+        return reduced
+    return plan
+
+
 def kernel(plan, mode='auto', *, parallel=False):
+    plan = native_plan(plan)
     learn = mode == 'learn'
     if learn and not parallel:
         raise ValueError('native learn requires --parallel')
@@ -230,6 +242,7 @@ def exact_replay(plan):
 
 
 def emit_c(plan, mode='auto', *, parallel=False):
+    plan = native_plan(plan)
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
     source = kernel(plan, mode, parallel=parallel)
     if mode == 'learn':

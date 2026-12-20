@@ -1,0 +1,5 @@
+fn cancellation(n: i32) -> int {
+    let squares = range(1, n + 1).map(x => x*x).sum()
+    let previous = range(0, n).map(x => x*x).sum()
+    squares - previous
+}

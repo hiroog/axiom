@@ -1,4 +1,4 @@
-# Axiom 0.28 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.29 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -17,17 +17,26 @@ python axiom.py check exact.ax --ir
 
 [連続する二乗の差](exact.ax) を関数と let に分けて書いても、auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
 
-[bounded.ax](bounded.ax) では、絞り込みから値域を推定し、不要な比較と乗算の桁あふれ検査を省きます。`python axiom.py check bounded.ax --ir` で各段階の根拠を確認できます。[値域解析と並列実行の実測](docs/bounds.md)
+## 配列の合計がどこまで簡単になるか
 
-さらに v0.24 では、計算後の条件から入力の範囲を逆算します。たとえば「2倍した結果が100未満」なら、入力が50未満のものだけを選べます。`python axiom.py check inverse.ax --ir` で変換を確認できます。[逆算の仕組みと実測](docs/pushdown.md)
+```sh
+python axiom.py check reconcile.ax --ir
+python axiom.py build squared_fee.ax
+echo '[-5,0,9]' | python axiom.py run squared_fee.ax
+```
 
-v0.25 ではさらに、各項が同じ値になると証明できれば合計を件数から求めます。[inverse.ax](inverse.ax) の Python 版は `return data.count(0)` になります。[適用条件と測定例](docs/counting.md)
+3件に対する最後の例の答えは225です。集計コードでは長さだけを使います。入力時の型と範囲は引き続き検証します。
 
-v0.26 では [要素ごとの掛け算と加算](docs/aggregate.md) を集計の外に出します。[affine.ax](affine.ax) と [条件付きの例](adjusted.ax) を `check --ir` で確認できます。
+| サンプル | コンパイラが導いた計算 | 解説 |
+| --- | --- | --- |
+| [reconcile.ax](reconcile.ax) | 2組を合わせた合計と全体の合計を照合した結果は常に0 | [積の簡約](docs/identities.md) |
+| [squared_fee.ax](squared_fee.ax) | 合計同士の積を含む式が 25 × 件数² になる | [適用条件と実測](docs/identities.md) |
+| [balance.ax](balance.ax) ・ [split.ax](split.ax) | 5 × 件数、または全体の合計 × 2 | [複数の合計](docs/segments.md) |
+| [affine.ax](affine.ax) ・ [adjusted.ax](adjusted.ax) | 対象要素の合計と件数から答えを出す | [ループ外への移動](docs/aggregate.md) |
+| [inverse.ax](inverse.ax) | 0の個数を数える | [条件の逆算](docs/pushdown.md) ・ [件数への変換](docs/counting.md) |
+| [bounded.ax](bounded.ax) | 重複する比較と乗算の桁あふれ検査を省く | [値域の証明](docs/bounds.md) |
 
-v0.27 では [複数の合計を区間ごとにまとめます](docs/segments.md)。[差が一定の例](balance.ax) は長さだけを参照し、[条件が入力全体を覆う例](split.ax) は条件判定を省きます。
-
-v0.28 では [ネイティブ逐次版の入力処理](docs/blocks.md) を小分けにし、入力配列用のバッファを最大64 KiB に抑えます。件数だけで済む場合は配列を確保しません。
+[ネイティブ逐次版](docs/blocks.md) の入力配列用バッファは最大64 KiB です。件数だけで済む場合は配列を確保しません。
 
 ## 変数と計算式を組み合わせる
 

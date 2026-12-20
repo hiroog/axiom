@@ -93,7 +93,7 @@ static ax_wide ax_i64(int64_t value, uint32_t *d) {
     return (ax_wide){d, len, (value > 0) - (value < 0)};
 }
 
-#ifdef AX_WEIGHT
+#ifdef AX_ACCEPT
 // A fixed contribution needs only a counter while validating the record.
 typedef struct {
     size_t seen, matches;
@@ -108,18 +108,32 @@ static int ax_push(ax_record *s, int32_t x) {
 
 static int ax_finish(ax_record *s) {
     int64_t result;
-    if (!__builtin_mul_overflow(s->matches, AX_WEIGHT, &result)) {
+#ifdef AX_LENGTH
+    int fits = axiom_sum(NULL, s->matches, &result);
+#else
+    int fits = !__builtin_mul_overflow(s->matches, ax_coeffs[1], &result);
+#endif
+    if (fits) {
         printf("%" PRId64 "\n", result);
         return 1;
     }
-    // Multiply by a size_t through doubling. Both magnitudes fit in
-    // 64 + sizeof(size_t)*CHAR_BIT bits; ax_mul only receives 2.
-    enum { limbs = (64 + sizeof(size_t)*CHAR_BIT + 28) / 29 };
-    uint32_t a[limbs], b[limbs];
-    ax_wide term = ax_i64(AX_WEIGHT, a), total = {b, 0, 0};
-    for (size_t k = s->matches; k; k >>= 1) {
-        if (k & 1) ax_add(&total, term);
-        if (k > 1) ax_mul(&term, 2);
+    // Each Horner step multiplies by a size_t and adds a signed i64.
+    // Reserve one extra bit per step for the addition. Two alternating
+    // buffers keep the accumulator disjoint from the value being doubled.
+    enum { degree = sizeof(ax_coeffs) / sizeof(ax_coeffs[0]) - 1,
+           limbs = (64 + degree * (sizeof(size_t)*CHAR_BIT + 1) + 28) / 29 };
+    uint32_t digits[2][limbs];
+    size_t active = 0;
+    ax_wide total = ax_i64(ax_coeffs[degree], digits[active]);
+    for (size_t i = degree; i; --i) {
+        ax_wide term = total;
+        active ^= 1;
+        total = (ax_wide){digits[active], 0, 0};
+        for (size_t k = s->matches; k; k >>= 1) {
+            if (k & 1) ax_add(&total, term);
+            if (k > 1) ax_mul(&term, 2);
+        }
+        ax_add(&total, ax_i64(ax_coeffs[i-1], (uint32_t[3]){0}));
     }
     ax_print(total);
     return 1;

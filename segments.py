@@ -3,9 +3,10 @@ from collections import defaultdict
 from typing import NamedTuple
 
 from aggregate import AffineSum
-from bounds import Count
+from bounds import Count, MAX
 from conditions import restrict
 from frontend import Graph, Reduction, Stage
+from identities import Expansion, TooLarge
 from polynomial import MAX_BITS
 from pushdown import INPUT, inverse
 
@@ -40,13 +41,36 @@ class Part(NamedTuple):
         return AffineSum(self.tests(), self.a, self.b, max(abs(self.lo), abs(self.hi)))
 
 
+class Length(NamedTuple):
+    coefficients: tuple[int, ...]  # ascending degree, signed i64 literals
+
+
 class Combined(NamedTuple):
     bias: int
     parts: tuple[Part, ...]
+    powers: tuple[tuple[int, int], ...] = ()
+
+    def remainder(self):
+        terms = [f'{c} * len(data) ** {degree}' for degree, c in self.powers]
+        if self.bias:
+            terms.append(str(self.bias))
+        return ' + '.join(terms)
 
     def reduction(self):
         """Return an equivalent single reduction for the native backend, if possible."""
-        if self.bias or len(self.parts) > 1:
+        if self.powers or self.bias:
+            if len(self.parts) > 1 or any(p.tests() or p.a for p in self.parts):
+                return None
+            coefficients = [self.bias, self.parts[0].b if self.parts else 0]
+            for degree, c in self.powers:
+                coefficients.extend([0] * (degree + 1 - len(coefficients)))
+                coefficients[degree] = c
+            while len(coefficients) > 1 and not coefficients[-1]:
+                coefficients.pop()
+            if all(abs(c) <= MAX for c in coefficients):
+                return Length(tuple(coefficients))
+            return None
+        if len(self.parts) > 1:
             return None
         if not self.parts:
             return Reduction((Stage('map', '*', 0),))
@@ -62,19 +86,23 @@ class Combined(NamedTuple):
 
     def explain(self):
         yield f'combined sum: intervals={len(self.parts)}, constant={self.bias}'
+        extra = self.remainder()
         if not self.parts:
-            yield f'  result: {self.bias}'
+            yield '  result: ' + (extra or '0')
         elif len(self.parts) == 1 and not self.parts[0].tests():
             term = self.parts[0].aggregate()
             expr = term.expression() if isinstance(term, Count) else term.formula('sum(data)', 'len(data)')
-            yield '  result: ' + expr + (f' + {self.bias}' if self.bias else '')
+            yield '  result: ' + expr + (f' + {extra}' if extra else '')
+        elif self.powers:
+            yield '  add after aggregation: ' + extra
         for part in self.parts:
             yield f'  [{part.lo}, {part.hi}]: {part.a} * x + {part.b}'
 
     def python(self):
-        suffix = f' + {self.bias}' if self.bias else ''
+        extra = self.remainder()
+        suffix = f' + {extra}' if extra else ''
         if not self.parts:
-            body = f'    return {self.bias}'
+            body = '    return ' + (extra or '0')
         elif len(self.parts) == 1:
             term = self.parts[0].aggregate()
             if isinstance(term, Count):
@@ -145,6 +173,7 @@ def combine_sums(graph):
     # Array states describe the value a*x+b and the set of surviving original x.
     arrays = {0: (1, 0, INPUT)}
     constants = {}
+    nonlinear = False
     for i, node in enumerate(graph.values):
         if not i or i not in live:
             continue
@@ -173,8 +202,14 @@ def combine_sums(graph):
                     return None
                 constants[i] = value
             elif node.kind == '*' and left not in constants and right not in constants:
-                return None
+                nonlinear = True
         elif node.kind != 'sum':
+            return None
+
+    if nonlinear:
+        try:
+            return simplify_products(graph, live, arrays)
+        except TooLarge:
             return None
 
     # Visit each shared scalar once after accumulating all its use coefficients.
@@ -207,9 +242,48 @@ def combine_sums(graph):
             else:
                 weights[left] += w
                 weights[right] += w if node.kind == '+' else -w
+    return finish(events, bias)
+
+
+def finish(events, bias, powers=()):
     parts = partition(events)
     if len(parts) > MAX_PARTS or bias.bit_length() > MAX_BITS:
         return None
     if any(max(p.a.bit_length(), p.b.bit_length()) > MAX_BITS for p in parts):
         return None
-    return Combined(bias, parts)
+    return Combined(bias, parts, powers)
+
+
+def simplify_products(graph, live, arrays):
+    """Keep a rewrite only if all remaining products depend on length alone."""
+    expansion = Expansion()
+    forms = {}
+    for i in sorted(live):
+        node = graph.values[i]
+        if node.kind == 'literal':
+            forms[i] = {(): node.integer} if node.integer else {}
+        elif node.kind == 'sum':
+            a, b, domain = arrays[node.inputs[0]]
+            terms = {}
+            for lo, hi in intervals(domain):
+                expansion.interval(terms, lo, hi, a, b)
+            forms[i] = terms
+        elif node.kind in ('+', '-', '*'):
+            left, right = node.inputs
+            forms[i] = expansion.combine(forms[left], node.kind, forms[right])
+
+    # Convert linear prefixes back to ordinary interval deltas. The full
+    # domain's count is len(data), so powers of it require no input scan.
+    events = defaultdict(lambda: [0, 0])
+    powers = []
+    result = forms[graph.result]
+    for key, coefficient in result.items():
+        if len(key) == 1:
+            point, statistic = key[0]
+            events[LOW][statistic] += coefficient
+            events[point + 1][statistic] -= coefficient
+        elif key:
+            if any(atom != (HIGH, 1) for atom in key):
+                return None
+            powers.append((len(key), coefficient))
+    return finish(events, result.get((), 0), tuple(sorted(powers)))

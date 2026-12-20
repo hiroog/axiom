@@ -36,8 +36,7 @@ class SegmentTests(unittest.TestCase):
         p = program('let s=a.map(x=>2*x+1).sum(); let t=s+s; (2+1)*s-t-s+9')
         self.assertEqual(lower(p, 'auto'), 'def main(data):\n    return 9')
         self.assertEqual(compile_fn(p, 'auto')([]), 9)
-        with self.assertRaises(ValueError):
-            emit_c(p)
+        self.assertIn('ax_coeffs[] = {(9LL)}', emit_c(p))
 
     def test_overlaps_holes_and_endpoints(self):
         p = program('''let a1=a.filter(x=>x!=-1).map(x=>-3*x+2).sum()

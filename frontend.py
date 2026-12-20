@@ -544,6 +544,18 @@ def explain(plan, mode):
                   else 'preserve stage order')
         if plan.text and strategy == 'fused':
             reason = 'process code points in one pass'
+        elif strategy == 'fused' and plan.values[0].dtype == '[i32]':
+            from segments import combine_sums
+            combined = combine_sums(plan)
+            if combined:
+                if not combined.parts and not combined.powers:
+                    reason = 'constant result after exact cancellation'
+                elif not combined.parts or (len(combined.parts) == 1
+                                            and not combined.parts[0].tests()
+                                            and combined.parts[0].a == 0):
+                    reason = 'result depends only on input length'
+                else:
+                    reason = 'combine contributions over disjoint input intervals'
         return (f'input: {plan.values[0].dtype}\nresult: {plan.values[plan.result].dtype}\n'
                 f'effects: {"!io" if io else "pure"}\nstrategy: {strategy}\n'
                 f'reason: {reason}')

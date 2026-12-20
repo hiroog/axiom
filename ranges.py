@@ -81,7 +81,7 @@ def explain_range(graph):
 
 def exact_affine(graph):
     """Derive a cheaper constant or affine expression over mathematical integers."""
-    if not graph.unbounded or len(graph.values) > 256:
+    if not graph.unbounded or graph.arity != 1 or len(graph.values) > 256:
         return None
     polys = {0: X}
     live = graph.live()
@@ -120,8 +120,8 @@ def lower_range(graph, mode):
     cached = {}
 
     def term(idx):
-        if idx == 0:
-            return 'data'
+        if idx < graph.arity:
+            return 'data' if graph.arity == 1 else f'data[{idx}]'
         if not closed or idx not in totals:
             return f'v{idx}'
         src, poly = totals[idx]
@@ -148,7 +148,7 @@ def lower_range(graph, mode):
         return f'v{idx}'
 
     for i, node in enumerate(graph.values):
-        if i == 0 or i not in live:
+        if i < graph.arity or i not in live:
             continue
         if node.kind == 'literal':
             lines.append(f'    v{i} = {node.integer}')

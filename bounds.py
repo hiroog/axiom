@@ -24,7 +24,9 @@ class Proof(NamedTuple):
         return MAX // max(1, self.bound)
 
 
-def analyze_bounds(plan):
+def analyze_bounds(plan, *, endpoint=None):
+    if endpoint is None:
+        from _endpoint import main as endpoint
     plan.strategy('fused')
     domain = (-2**31, 2**31 - 1, frozenset())
     steps = []
@@ -45,10 +47,12 @@ def analyze_bounds(plan):
             domain = passing
         else:
             if op == '*':
-                lo, hi = sorted((lo * k, hi * k))
+                scale, offset = k, 0
             else:
-                delta = k if op == '+' else -k
-                lo, hi = lo + delta, hi + delta
+                scale, offset = 1, k if op == '+' else -k
+            # Compute both ends from the same input interval before clipping.
+            lo, hi = (endpoint((lo, hi, scale, offset, 0)),
+                      endpoint((lo, hi, scale, offset, 1)))
             checked = lo < MIN or hi > MAX
             action = 'checked' if checked else 'safe'
             may_fail |= checked

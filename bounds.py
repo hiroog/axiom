@@ -2,6 +2,7 @@
 from typing import NamedTuple
 
 from conditions import NEGATE, restrict
+from frontend import Stage
 
 MIN = -(2**63)
 MAX = 2**63 - 1
@@ -67,3 +68,51 @@ def explain_bounds(plan):
         yield f'  stage {i}: {action} {span}'
     limit = f'n <= {proof.limit}' if proof.bound else 'all lengths'
     yield f'  unchecked sum: {limit}'
+
+
+class Count(NamedTuple):
+    weight: int
+    tests: tuple[Stage, ...]
+
+    def expression(self, *, python=False):
+        if not self.weight:
+            return '0'
+        condition = ' and '.join(f'x {t.op} {t.value}' for t in self.tests)
+        if not self.tests:
+            count = 'len(data)'
+        elif not python:
+            count = f'count({condition})'
+        elif len(self.tests) == 1 and self.tests[0].op == '==':
+            count = f'data.count({self.tests[0].value})'
+        else:
+            count = f'sum(1 for x in data if {condition})'
+        return count if self.weight == 1 else f'{count} * {self.weight}'
+
+
+def constant_sum(plan, proof):
+    """Recognize a constant contribution after pushdown, before codegen."""
+    if proof.may_fail or proof.bound > MAX or not proof.steps:
+        return None
+    if proof.bound == 0:
+        return Count(0, ())
+    lo, hi = proof.steps[-1].interval
+    if lo != hi:
+        return None
+    # Only input predicates can be evaluated directly on data.
+    seen_map = False
+    for stage in plan.stages:
+        if stage.kind == 'map':
+            seen_map = True
+        elif seen_map:
+            return None
+    tests = []
+    for stage, step in zip(plan.stages, proof.steps):
+        if stage.kind != 'filter':
+            break
+        if step.action == 'test':
+            tests.append(stage)
+        left, right = step.interval
+        if left == right:
+            # A nonempty final domain proves later filters accept this value.
+            return Count(lo, (Stage('filter', '==', left),))
+    return Count(lo, tuple(tests))

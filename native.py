@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
-from bounds import MAX, analyze_bounds
+from bounds import MAX, analyze_bounds, constant_sum
 from frontend import Reduction
 from pushdown import pushdown
 
@@ -74,15 +74,7 @@ static int64_t plain_sum(const int32_t *data, size_t n) {
     return helpers, dispatch
 
 
-def kernel(plan, mode='auto', *, parallel=False):
-    learn = mode == 'learn'
-    if learn and not parallel:
-        raise ValueError('native learn requires --parallel')
-    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
-        raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
-    plan = pushdown(plan)
-    proof = analyze_bounds(plan)
-    bound, may_fail = proof.bound, proof.may_fail
+def element_body(plan, proof):
     body = []
     # A discarded element can contribute zero if every following map preserves
     # zero. This form lets the C compiler vectorize the common filter/multiply sum.
@@ -106,21 +98,45 @@ def kernel(plan, mode='auto', *, parallel=False):
             op = OPS[stage.op]
             body.append(f'if (__builtin_{op}_overflow(x, {literal}, &x)) return 0;')
 
+    return body
+
+
+def kernel(plan, mode='auto', *, parallel=False):
+    learn = mode == 'learn'
+    if learn and not parallel:
+        raise ValueError('native learn requires --parallel')
+    if not isinstance(plan, Reduction) or mode not in ('auto', 'fused', 'learn'):
+        raise ValueError('native target requires sum() in auto, fused or parallel learn mode')
+    plan = pushdown(plan)
+    proof = analyze_bounds(plan)
+    bound, may_fail = proof.bound, proof.may_fail
+    count = constant_sum(plan, proof)
+    body = [] if count else element_body(plan, proof)
+
     def loop(add):
         lines = ['for (size_t i = 0; i < n; ++i) {', '    int64_t x = data[i];']
         lines.extend('    ' + line for line in body + [add])
         return '\n'.join(lines + ['}'])
 
-    checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
     policy = ''
-    fast = loop('total += x;')
-    limit = proof.limit
+    if count:
+        # Only the number of matches is reduced. Scale once after dispatch.
+        limit = MAX
+        predicate = ' && '.join(f'(x {t.op} ({t.value}LL))' for t in count.tests)
+        fast = loop(f'total += {predicate};') if predicate else ''
+    else:
+        limit = proof.limit
+        fast = loop('total += x;')
+        checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
     if parallel:
         # A later multiply by zero can shrink the final bound even though
         # earlier operations may overflow. Never reorder such a pipeline.
         # Learning may sample smaller partitions than the conservative fixed policy.
         policy = worker_policy(0 if may_fail else limit, CHUNK // 4 if learn else CHUNK)
-        if learn:
+        if count and not count.tests:
+            if learn:
+                policy += Path(__file__).with_name('native_learning.c').read_text(encoding='utf-8')
+        elif learn:
             if may_fail or limit < 4096:
                 raise ValueError('native learning needs at least 4096 provably safe elements')
             helpers, fast = adaptive_loop(fast)
@@ -135,7 +151,14 @@ def kernel(plan, mode='auto', *, parallel=False):
                     + indent(fast) + '\n} else {\n'
                     '    #pragma omp simd reduction(+:total)\n'
                     + indent(fast) + '\n}')
-    if bound == 0:
+    if count:
+        code = ''
+        if count.weight:
+            code = 'if (n > INT64_MAX) return 0;\n'
+            code += fast if count.tests else 'total = (int64_t)n;'
+            if count.weight != 1:
+                code += f'\nif (__builtin_mul_overflow(total, ({count.weight}LL), &total)) return 0;'
+    elif bound == 0:
         code = fast
     elif bound > MAX:
         code = checked

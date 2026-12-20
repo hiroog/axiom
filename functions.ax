@@ -1,0 +1,15 @@
+fn positives(xs: [i32]) -> [i32] {
+    xs.filter(x => x > 0)
+}
+
+fn total(xs: [i32]) -> int {
+    positives(xs).sum()
+}
+
+fn doubled(xs: [i32]) -> int {
+    positives(xs).map(x => x * 2).sum()
+}
+
+fn main(data: [i32]) -> int {
+    total(data) + doubled(data)
+}

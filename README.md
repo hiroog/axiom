@@ -1,4 +1,4 @@
-# Axiom 0.15 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.16 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 関数を分けて書く
+
+```sh
+echo '[-2,3,4]' | python axiom.py run functions.ax
+python axiom.py check functions.ax --ir
+```
+
+[4つの関数を使う例](functions.ax) は、正の数の合計とその2倍を足して21を返します。2か所から同じ関数を呼んでも、生成したコードでは配列を1回だけ読みます。[関数の書き方・生成コード・制限](docs/functions.md)
 
 ## Axiom でコンパイラの一部を書く
 

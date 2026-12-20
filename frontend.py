@@ -1,14 +1,14 @@
 """Parse Axiom's two pipeline forms and infer stage types and observable effects."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
 
 HEADER = re.compile(r"""
-    fn\s+[A-Za-z_]\w*\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*i32\s*\]|i32)\s*\)
-    \s*(?:->\s*(?P<result>int|i32|\[\s*i32\s*\]))?\s*(?P<io>!io)?\s*
+    fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int)\s*\)
+    \s*(?:->\s*(?P<result>int|i32|\[\s*(?:i32|int)\s*\]))?\s*(?P<io>!io)?\s*
     \{\s*
 """, re.VERBOSE | re.ASCII)
 TAKE = re.compile(r'\.\s*sort\s*\(\s*\)\s*\.\s*take\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
@@ -75,7 +75,9 @@ class Reduction:
 
 IDENT = re.compile(r'[A-Za-z_]\w*\s*', re.ASCII)
 LET = re.compile(r'let\s+([A-Za-z_]\w*)\s*=\s*', re.ASCII)
-BINARY = re.compile(r'([+*-])\s*([A-Za-z_]\w*)\s*', re.ASCII)
+BINARY = re.compile(r'([+*-])\s*', re.ASCII)
+OPEN = re.compile(r'\(\s*', re.ASCII)
+CLOSE = re.compile(r'\)\s*', re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -172,12 +174,73 @@ class Graph:
 
 
 def parse_ir(source):
+    """Collect signatures first, then type-check each body in its own scope."""
     source = source.strip()
-    header = HEADER.match(source)
-    if not header:
-        raise ValueError('expected fn f(xs: [i32]) { xs... }')
-    scalar = header['input'] == 'i32'
-    nodes = [Value('input', 'i32' if scalar else '[i32]')]
+    functions = {}
+    pos = 0
+    while True:
+        header = HEADER.match(source, pos)
+        if not header:
+            raise ValueError(f'expected fn f(xs: [i32]) {{ xs... }} at character {pos+1}')
+        name = header['name']
+        if name in functions:
+            raise ValueError(f'duplicate function: {name}')
+        end = source.find('}', header.end())
+        if end < 0:
+            raise ValueError(f'missing closing brace for {name}')
+        functions[name] = (header, end)
+        pos = end + 1
+        while pos < len(source) and source[pos].isspace():
+            pos += 1
+        if pos == len(source):
+            break
+
+    multi = len(functions) > 1
+    entry = 'main' if multi else next(iter(functions))
+    if entry not in functions:
+        raise ValueError('multiple functions require fn main')
+    if multi and 'range' in functions:
+        raise ValueError('reserved function name: range')
+    graphs = {}
+    active = []
+    remaining = 65536
+
+    def build(name, *, allow_io=True):
+        if name not in functions:
+            raise ValueError(f'undefined function: {name}')
+        if not allow_io and functions[name][0]['io']:
+            raise ValueError(f'call to {name} requires !io')
+        if name in graphs:
+            return graphs[name]
+        if name in active:
+            raise ValueError('recursive call: ' + ' -> '.join(active + [name]))
+        if len(active) >= 64:
+            raise ValueError('function nesting exceeds 64')
+        active.append(name)
+        header, end = functions[name]
+        graph = parse_body(source, header, end, name == entry, multi, build, charge)
+        active.pop()
+        graphs[name] = graph
+        return graph
+
+    def charge():
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0:
+            raise ValueError('function expansion exceeds 65536 operations')
+
+    result = build(entry)
+    for name in functions:
+        build(name)
+    return result
+
+
+def parse_body(source, header, end, entry, multi, build, charge):
+    dtype = ''.join(header['input'].split())
+    if entry and dtype not in ('i32', '[i32]'):
+        raise ValueError('entry input must be i32 or [i32]')
+    scalar = dtype == 'i32'
+    nodes = [Value('input', dtype)]
     names = {header['arg']: 0}
     pos = header.end()
 
@@ -186,9 +249,56 @@ def parse_ir(source):
             raise ValueError(f'undefined name: {name}')
         return names[name]
 
+    shared = {}
+
     def append(node):
+        if multi:
+            charge()
+            # Equal pure operations on identical IR inputs can share a result.
+            # Each trace must still run at its original point in call order.
+            if node.kind != 'trace':
+                if node in shared:
+                    return shared[node]
+                shared[node] = len(nodes)
         nodes.append(node)
         return len(nodes) - 1
+
+    def inline(callee, arg):
+        charge()
+        graph = build(callee, allow_io=bool(header['io']))
+        expected = graph.values[0].dtype
+        if nodes[arg].dtype != expected:
+            raise ValueError(f'{callee} expects {expected}, got {nodes[arg].dtype}')
+        if scalar and expected == '[int]':
+            raise ValueError('range arrays cannot be passed to array helpers')
+        # Use value IDs, never substitute identifiers in source text.
+        ids = [arg]
+        for node in graph.values[1:]:
+            inputs = tuple(ids[i] for i in node.inputs)
+            ids.append(append(replace(node, inputs=inputs)))
+        return ids[graph.result]
+
+    def operand(at):
+        pending = []
+        while True:
+            ident = IDENT.match(source, at)
+            if not ident:
+                raise ValueError(f'expected an expression at character {at+1}')
+            token = ident[0].strip()
+            at = ident.end()
+            opening = OPEN.match(source, at)
+            if not opening:
+                value = resolve(token)
+                break
+            pending.append(token)
+            at = opening.end()
+        for callee in reversed(pending):
+            closing = CLOSE.match(source, at)
+            if not closing:
+                raise ValueError(f'{callee} expects one name or call as argument')
+            value = inline(callee, value)
+            at = closing.end()
+        return value, at
 
     stage_number = 0
     while True:
@@ -205,11 +315,7 @@ def parse_ir(source):
             current = append(Value('range', '[int]', inputs, bounds=bounds))
             pos = match.end()
         else:
-            ident = IDENT.match(source, pos)
-            if not ident:
-                raise ValueError(f'expected an expression at character {pos+1}')
-            current = resolve(ident[0].strip())
-            pos = ident.end()
+            current, pos = operand(pos)
         while source.startswith('.', pos):
             dtype = nodes[current].dtype
             if not dtype.startswith('['):
@@ -225,7 +331,7 @@ def parse_ir(source):
                 digits = match[1].lstrip('0') or '0'
                 if len(digits) > 10 or int(digits) >= 2**31:
                     raise ValueError('take の件数は 0〜2147483647 です')
-                if current != 0:
+                if current != 0 or dtype != '[i32]':
                     raise ValueError('sort().take() requires the input array')
                 current = append(Value('take', '[i32]', (current,), count=int(digits)))
             else:
@@ -250,11 +356,10 @@ def parse_ir(source):
                 current = append(Value(stage.kind, f'[{element}]', (current,), stage))
             pos = match.end()
         if match := BINARY.match(source, pos):
-            right = resolve(match[2])
+            right, pos = operand(match.end())
             if nodes[current].dtype != 'int' or nodes[right].dtype != 'int':
                 raise ValueError('scalar arithmetic requires two int values')
             current = append(Value(match[1], 'int', (current, right)))
-            pos = match.end()
         if not binding:
             break
         names[name] = current
@@ -265,10 +370,10 @@ def parse_ir(source):
         elif not source[start:pos].rstrip(' \t\r').endswith('\n'):
             raise ValueError('expected newline or semicolon after let')
 
-    if source[pos:] != '}':
+    if pos != end:
         raise ValueError(f'unexpected token at character {pos+1}')
     result = nodes[current].dtype
-    if result != 'int' and nodes[current].kind != 'take':
+    if (entry or scalar) and result != 'int' and nodes[current].kind != 'take':
         raise ValueError('expected a final sum() or sort().take(k)')
     declared = header['result']
     if declared and ''.join(declared.split()) != result:

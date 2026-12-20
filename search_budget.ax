@@ -1,3 +1,7 @@
-fn search_budget(history: [i32]) -> int {
-    history.map(hit => hit * 6).map(points => points + 1).sum()
+fn award(history: [i32]) -> [int] {
+    history.map(hit => hit * 6)
+}
+
+fn main(history: [i32]) -> int {
+    award(history).map(points => points + 1).sum()
 }

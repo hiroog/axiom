@@ -1,0 +1,3 @@
+fn cost(size: i32) -> int {
+    range(0, size).map(t => t + t + 3).sum()
+}

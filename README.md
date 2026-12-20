@@ -1,4 +1,4 @@
-# Axiom 0.12 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.13 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 見つけた式を別のプログラムで使う（Python版・実験機能）
+
+```sh
+python axiom.py check pattern.ax --mode discover --rules demo.axiom-rules.json
+python axiom.py check pattern_alt.ax --mode discover --rules demo.axiom-rules.json
+```
+
+2つの例は、開始位置を変えて同じ奇数列を足します。2回目は保存した式を新しいプログラムに照らして検証し、正しければサンプルの生成を省きます。[仕組みとコンパイル時間の比較](docs/rules.md)
 
 ## 例から式を見つけ、反例を探す（Python版・実験機能）
 

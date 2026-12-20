@@ -79,6 +79,21 @@ def verify(candidate, reference, lo, stop):
     return True, 'exhaustive'
 
 
+def match(rules, reference, lo, stop):
+    # A degree-d polynomial is unique on d+1 points. Shorter domains
+    # can also use a lower-degree rule, after checking every input.
+    width = stop - lo
+    for candidate in rules:
+        if len(candidate) > width:
+            continue
+        if len(reference) <= width and candidate != reference:
+            continue
+        ok, proof = verify(candidate, reference, lo, stop)
+        if ok:
+            return candidate, proof
+    return None
+
+
 def intervals(graph, live):
     cuts = {MIN_INPUT, STOP}
     for i in live:
@@ -142,7 +157,9 @@ class Discovery:
             return 'fallback: ' + self.fallback
         lines = []
         for p in self.pieces:
-            lines.append(f'[{p.lo}, {p.stop}) samples from {p.start}: {list(p.samples)}')
+            origin = (f'samples from {p.start}: {list(p.samples)}'
+                      if p.samples else 'reused rule (0 samples)')
+            lines.append(f'[{p.lo}, {p.stop}) {origin}')
             if p.counterexample is not None:
                 x, guessed, actual = p.counterexample
                 lines.append(f'  rejected first candidate at input {x}: {guessed} != {actual}')
@@ -163,7 +180,7 @@ class Discovery:
         return '\n'.join(lines)
 
 
-def discover(graph, sample_fn):
+def discover(graph, sample_fn, rules=()):
     if not graph.scalar:
         raise ValueError('discovery requires an i32 range function')
     live = graph.live()
@@ -182,6 +199,12 @@ def discover(graph, sample_fn):
         pieces = []
         for lo, stop in intervals(graph, live):
             reference = identity_for(graph, sums, lo)
+            if rules:
+                hit = match(rules, reference, lo, stop)
+                if hit:
+                    candidate, proof = hit
+                    pieces.append(Piece(lo, stop, lo, (), candidate, proof, None))
+                    continue
             count = min(5, stop-lo)
             start = max(lo, min(1, stop-count))
             samples = tuple(sample_fn(start+j) for j in range(count))

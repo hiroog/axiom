@@ -13,3 +13,4 @@ my_program.py
 /positive-learn
 *.axprof
 /bindings-demo
+*.axiom-rules.json

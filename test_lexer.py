@@ -91,7 +91,7 @@ class LexerTests(unittest.TestCase):
 
     def test_clean_bootstrap(self):
         with TemporaryDirectory() as folder:
-            for name in ('bootstrap.py','frontend.py','signatures.py','polynomial.py','conditions.py',
+            for name in ('bootstrap.py','lexer.py','frontend.py','signatures.py','polynomial.py','conditions.py',
                          'ranges.py','fusion.py','lexer.ax','search_budget.ax'):
                 shutil.copy(ROOT/name, folder)
             subprocess.run([sys.executable, 'bootstrap.py'], cwd=folder, check=True)

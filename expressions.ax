@@ -1,0 +1,5 @@
+fn score(data: [i32]) -> int {
+    let total = data.sum()
+    let bonus = data.filter(x => x > 0).sum()
+    total + 2 * bonus
+}

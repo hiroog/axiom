@@ -81,13 +81,6 @@ class Reduction:
         return 'fused' if mode == 'auto' else mode
 
 
-IDENT = re.compile(r'[A-Za-z_]\w*\s*', re.ASCII)
-LET = re.compile(r'let\s+([A-Za-z_]\w*)\s*=\s*', re.ASCII)
-BINARY = re.compile(r'([+*-])\s*', re.ASCII)
-OPEN = re.compile(r'\(\s*', re.ASCII)
-CLOSE = re.compile(r'\)\s*', re.ASCII)
-
-
 @dataclass(frozen=True)
 class Value:
     kind: str
@@ -97,6 +90,7 @@ class Value:
     count: int = 0
     bounds: tuple[Bound, ...] = ()
     condition: tuple = ()
+    integer: int = 0
 
 
 @dataclass(frozen=True)
@@ -169,6 +163,8 @@ class Graph:
         rows = []
         for i, node in enumerate(self.values):
             args = [f'%{idx}' for idx in node.inputs]
+            if node.kind == 'literal':
+                args.append(str(node.integer))
             if node.condition:
                 args = [render(node, lambda j: f'%{j}', False)]
                 simplified = render(node, lambda j: f'%{j}')
@@ -224,7 +220,20 @@ def seed_signatures(source):
 
 def parse_ir(source, *, bootstrap=False):
     """Collect signatures first, then type-check each body in its own scope."""
-    functions = seed_signatures(source) if bootstrap else signatures(source)
+    bodies = {}
+    if bootstrap:
+        from lexer import tokenize
+        functions = seed_signatures(source)
+        stream = tokenize(source, seed=True)
+        for name, sig in functions.items():
+            bodies[name] = []
+            for token in stream:
+                if token.start == sig.body_end:
+                    break
+                if token.start >= sig.body_start:
+                    bodies[name].append(token)
+    else:
+        functions = signatures(source, bodies=bodies)
     multi = len(functions) > 1
     entry = 'main' if multi else next(iter(functions))
     if entry not in functions:
@@ -247,7 +256,7 @@ def parse_ir(source, *, bootstrap=False):
         if len(active) >= 64:
             raise ValueError('function nesting exceeds 64')
         active.append(name)
-        graph = parse_body(source, functions[name], name == entry, multi, build, charge)
+        graph = parse_body(source, functions[name], bodies[name], name == entry, multi, build, charge)
         active.pop()
         graphs[name] = graph
         return graph
@@ -264,7 +273,7 @@ def parse_ir(source, *, bootstrap=False):
     return result
 
 
-def parse_body(source, header, entry, multi, build, charge):
+def parse_body(source, header, tokens, entry, multi, build, charge):
     dtype = header.input
     end = header.body_end
     if entry and dtype not in ('i32', '[i32]', 'str'):
@@ -275,7 +284,6 @@ def parse_body(source, header, entry, multi, build, charge):
     scalar = dtype == 'i32'
     nodes = [Value('input', dtype)]
     names = {header.argument: 0}
-    pos = header.body_start
 
     def resolve(name):
         if name not in names:
@@ -287,12 +295,12 @@ def parse_body(source, header, entry, multi, build, charge):
     def append(node):
         if multi:
             charge()
-            # Equal pure operations on identical IR inputs can share a result.
-            # Each trace must still run at its original point in call order.
-            if node.kind != 'trace':
-                if node in shared:
-                    return shared[node]
-                shared[node] = len(nodes)
+        # Equal pure operations on identical IR inputs can share a result.
+        # Each trace must still run at its original point in call order.
+        if node.kind != 'trace':
+            if node in shared:
+                return shared[node]
+            shared[node] = len(nodes)
         nodes.append(node)
         return len(nodes) - 1
 
@@ -311,47 +319,10 @@ def parse_body(source, header, entry, multi, build, charge):
             ids.append(append(replace(node, inputs=inputs)))
         return ids[graph.result]
 
-    def operand(at):
-        pending = []
-        while True:
-            ident = IDENT.match(source, at)
-            if not ident:
-                raise ValueError(f'expected an expression at character {at+1}')
-            token = ident[0].strip()
-            at = ident.end()
-            opening = OPEN.match(source, at)
-            if not opening:
-                value = resolve(token)
-                break
-            pending.append(token)
-            at = opening.end()
-        for callee in reversed(pending):
-            closing = CLOSE.match(source, at)
-            if not closing:
-                raise ValueError(f'{callee} expects one name or call as argument')
-            value = inline(callee, value)
-            at = closing.end()
-        return value, at
-
     stage_number = 0
-    while True:
-        start = pos
-        binding = LET.match(source, pos)
-        if binding:
-            name = binding[1]
-            if name in names or name == 'let':
-                raise ValueError(f'duplicate or reserved name: {name}')
-            pos = binding.end()
-        if IF.match(source, pos):
-            tree, inputs, pos = parse_if(source, pos, resolve, nodes)
-            current = append(Value('if', 'int', inputs, condition=tree))
-        elif scalar and (match := RANGE.match(source, pos)):
-            bounds = tuple(endpoint(part, resolve) for part in match.groups())
-            inputs = (0,) if any(b.dynamic for b in bounds) else ()
-            current = append(Value('range', '[int]', inputs, bounds=bounds))
-            pos = match.end()
-        else:
-            current, pos = operand(pos)
+
+    def pipeline(current, pos, binding):
+        nonlocal stage_number
         while source.startswith('.', pos):
             dtype = nodes[current].dtype
             if dtype == 'str' and (match := CHARS.match(source, pos)):
@@ -411,23 +382,116 @@ def parse_body(source, header, entry, multi, build, charge):
                     raise ValueError(f'stage {stage_number}: {error}') from error
                 current = append(Value(stage.kind, f'[{element}]', (current,), stage))
             pos = match.end()
-        if match := BINARY.match(source, pos):
-            right, pos = operand(match.end())
-            if nodes[current].dtype != 'int' or nodes[right].dtype != 'int':
-                raise ValueError('scalar arithmetic requires two int values')
-            current = append(Value(match[1], 'int', (current, right)))
+        return current, pos
+
+    # Keep token locations until type checking has resolved each operand.
+    index = 0
+    priority = {'+': 1, '-': 1, '*': 2}
+
+    def peek(offset=0):
+        return tokens[index+offset].text if index+offset < len(tokens) else ''
+
+    def fail(message, token=None):
+        if token is None and index < len(tokens):
+            token = tokens[index]
+        line, col = (token.line, token.column) if token else position(source, end)
+        raise ValueError(f'{line}:{col}: {message}')
+
+    def take(expected=None):
+        nonlocal index
+        if index == len(tokens) or (expected and peek() != expected):
+            fail(f'expected {expected!r}' if expected else 'expected an expression')
+        index += 1
+        return tokens[index-1]
+
+    def skip_to(offset):
+        nonlocal index
+        # The specialized range, conditional and stage parsers return offsets.
+        while index < len(tokens) and tokens[index].start < offset:
+            index += 1
+        if (tokens[index].start if index < len(tokens) else end) != offset:
+            fail('invalid expression boundary')
+
+    def primary(depth):
+        if depth > 64:
+            fail('expression nesting exceeds 64')
+        t = take()
+        if t.text == '(':
+            value = expression(1, depth+1)
+            take(')')
+        elif t.kind == 'integer' or t.text == '-':
+            digits = t.text
+            if t.text == '-':
+                if index >= len(tokens) or tokens[index].kind != 'integer':
+                    fail('expected digits after minus')
+                digits += take().text
+            try:
+                number = literal(digits)
+            except ValueError:
+                fail('integer literal must fit i32', t)
+            value = append(Value('literal', 'int', integer=number))
+        elif t.text == 'if' and IF.match(source, t.start):
+            tree, inputs, offset = parse_if(source, t.start, resolve, nodes)
+            value = append(Value('if', 'int', inputs, condition=tree))
+            skip_to(offset)
+        elif scalar and t.text == 'range' and (match := RANGE.match(source, t.start)):
+            bounds = tuple(endpoint(part, resolve) for part in match.groups())
+            inputs = (0,) if any(b.dynamic for b in bounds) else ()
+            value = append(Value('range', '[int]', inputs, bounds=bounds))
+            skip_to(match.end())
+        elif t.kind in ('identifier', 'keyword'):
+            # A named value at the end of a binding may be followed by
+            # a new, parenthesized result on the next line.
+            if peek() == '(' and not (binding and depth == 0 and t.text in names
+                                       and t.line < tokens[index].line):
+                take()
+                arg = expression(1, depth+1)
+                if peek() != ')':
+                    fail(f'{t.text} expects one argument and a closing parenthesis')
+                take()
+                value = inline(t.text, arg)
+            else:
+                if t.text not in names:
+                    fail(f'undefined name: {t.text}', t)
+                value = resolve(t.text)
+        else:
+            fail('expected an expression', t)
+        if peek() == '.':
+            value, offset = pipeline(value, tokens[index].start, binding)
+            skip_to(offset)
+        return value
+
+    def expression(minimum=1, depth=0):
+        left = primary(depth)
+        while priority.get(peek(), 0) >= minimum:
+            op = take()
+            right = expression(priority[op.text]+1, depth)
+            if any(nodes[i].dtype not in ('int', 'i32') for i in (left, right)):
+                fail('scalar arithmetic requires two int values', op)
+            left = append(Value(op.text, 'int', (left, right)))
+        return left
+
+    while True:
+        binding = peek() == 'let' and peek(1) not in ('(', '.', '+', '-', '*', '')
+        if binding:
+            take()
+            label = take()
+            if label.kind not in ('identifier', 'keyword'):
+                fail('expected a variable name', label)
+            if label.text in names or label.text == 'let':
+                fail(f'duplicate or reserved name: {label.text}', label)
+            take('=')
+        current = expression()
         if not binding:
             break
-        names[name] = current
-        if source.startswith(';', pos):
-            pos += 1
-            while pos < len(source) and source[pos].isspace():
-                pos += 1
-        elif not source[start:pos].rstrip(' \t\r').endswith('\n'):
-            raise ValueError('expected newline or semicolon after let')
+        names[label.text] = current
+        if peek() == ';':
+            take()
+        elif index < len(tokens) and tokens[index-1].line == tokens[index].line:
+            fail('expected newline or semicolon after let')
 
-    if pos != end:
-        raise ValueError(f'unexpected token at character {pos+1}')
+    if index != len(tokens):
+        fail(f'unexpected token {peek()!r}')
     result = nodes[current].dtype
     if text and result.startswith('[') and nodes[current].kind != 'histogram':
         current = append(Value('collect', result, (current,)))

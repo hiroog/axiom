@@ -117,7 +117,9 @@ def lower_range(graph, mode):
     for i, node in enumerate(graph.values):
         if i == 0 or i not in live:
             continue
-        if node.kind == 'range':
+        if node.kind == 'literal':
+            lines.append(f'    v{i} = {node.integer}')
+        elif node.kind == 'range':
             lo, hi = (b.render('data') for b in node.bounds)
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
             if closed:

@@ -102,7 +102,7 @@ class NativeExecution(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(int(result.stdout), expected)
 
-    def test_overflow(self):
+    def test_exact_replay(self):
         stage = '.map(x=>x * -2147483648)'
         target = self.compile(reduction(stage))
         # Each product fits but their sum may not.
@@ -111,12 +111,11 @@ class NativeExecution(unittest.TestCase):
                          str(-2**63)+'\n')
         for raw in ['[-2147483648,-2147483648]', '[2147483647,2147483647,3]']:
             result = self.invoke(target, raw)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('overflow', result.stderr)
-            self.assertEqual(result.stdout, '')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(int(result.stdout), sum(json.loads(raw)) * -(2**31))
         target = self.compile(reduction(stage*2), 'mul')
         self.assertEqual(self.invoke(target, '[-2]').stdout, str(-2**63)+'\n')
-        self.assertIn('overflow', self.invoke(target, '[2]').stderr)
+        self.assertEqual(int(self.invoke(target, '[2]').stdout), 2**63)
         for op in ('- 1', '+ -1'):
             target = self.compile(reduction(stage*2 + f'.map(x=>x {op})'), op)
-            self.assertIn('overflow', self.invoke(target, '[-2]').stderr)
+            self.assertEqual(int(self.invoke(target, '[-2]').stdout), -2**63-1)

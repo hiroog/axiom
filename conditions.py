@@ -110,8 +110,8 @@ def simplify(tree, facts):
     return a if a == b else ('if', idx, op, k, a, b)
 
 
-def render(node, term, optimize=True):
-    facts = {j: (MIN, MAX, frozenset()) for j, i in enumerate(node.inputs) if i == 0}
+def render(node, term, optimize=True, *, input_i32=False):
+    facts = {j: (MIN, MAX, frozenset()) for j, i in enumerate(node.inputs) if input_i32 and i == 0}
     if node.kind == 'classify':
         facts[0] = (MIN, MAX, frozenset())
     tree = simplify(node.condition, facts) if optimize else node.condition

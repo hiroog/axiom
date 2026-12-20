@@ -100,7 +100,7 @@ class FunctionTests(unittest.TestCase):
             ('fn main(x:[i32]){f(x)} fn f(n:i32){range(0,n).sum()}', 'expects i32'),
             ('fn main(x:[i32]){f(x,x)} fn f(x:[i32]){x.sum()}', 'expects one'),
             ('fn main(x:[i32]){f(x)} fn f(y:[i32])->int{y}', 'declared'),
-            ('fn main(x:int){x*x}', 'entry input'),
+            ('fn main(x:[int]){x.sum()}', 'entry input'),
             ('fn main(n:i32){let xs=range(0,n);f(xs)} fn f(x:[int]){x.sum()}', 'range arrays'),
             ('fn main(x:[i32]){let y=x.map(x=>x*2);f(y)} fn f(x:[i32]){x.sum()}', 'expects'),
         ]:

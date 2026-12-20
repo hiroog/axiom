@@ -14,7 +14,7 @@ def lower(plan, mode):
     for stage in plan.stages:
         kind, op, value = stage.kind, stage.op, stage.value
         if kind == 'trace':
-            lines.extend(['    for x in data:', '        print(x, file=sys.stderr)'])
+            lines.extend(['    for x in data:', '        print(decimal_integer(x), file=sys.stderr)'])
             continue
         # Only whitelisted operators and normalized integers enter the code.
         expr = f'x {op} {value}'
@@ -56,7 +56,7 @@ def lower_graph(graph, mode):
                           f'        if 0 <= x < {node.count}: v{i}[x] += 1'])
             continue
         elif node.kind == 'trace':
-            lines.extend([f'    for x in {src}:', '        print(x, file=sys.stderr)'])
+            lines.extend([f'    for x in {src}:', '        print(decimal_integer(x), file=sys.stderr)'])
             expr = src
         elif node.kind in ('filter', 'map'):
             stage = node.stage

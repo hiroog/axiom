@@ -84,9 +84,8 @@ int main(void) {
             exe = self.folder / f'overflow{i}'
             build_native(code, exe, parallel=True)
             result = subprocess.run([exe], input=raw, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 1)
-            self.assertIn('overflow', result.stderr)
-            self.assertEqual(result.stdout, '')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(int(result.stdout), (2**63-2**31, 0)[i])
 
     def test_cli(self):
         exe = self.folder / 'demo'

@@ -41,7 +41,18 @@ def lower_graph(graph, mode):
         if i == 0 or i not in live:
             continue
         src = f'v{node.inputs[0]}'
-        if node.kind == 'trace':
+        if node.kind == 'chars':
+            expr = f'[ord(c) for c in {src}]'
+        elif node.kind == 'classify':
+            term = render(node, lambda _: 'x', mode != 'staged')
+            expr = f'[{term} for x in {src}]'
+        elif node.kind == 'collect':
+            expr = src
+        elif node.kind == 'histogram':
+            lines.extend([f'    v{i} = [0] * {node.count}', f'    for x in {src}:',
+                          f'        if 0 <= x < {node.count}: v{i}[x] += 1'])
+            continue
+        elif node.kind == 'trace':
             lines.extend([f'    for x in {src}:', '        print(x, file=sys.stderr)'])
             expr = src
         elif node.kind in ('filter', 'map'):
@@ -111,7 +122,22 @@ def fuse_branches(graph):
         if parent in common and users[parent] == 1:
             common.add(i)
         src, guard = values[parent]
-        if node.kind == 'sum':
+        if node.kind == 'chars':
+            stmt = f'v{i} = ord({src})'
+            values[i] = (f'v{i}', guard)
+        elif node.kind == 'classify':
+            term = render(node, lambda _: src)
+            stmt = f'v{i} = {term}'
+            values[i] = (f'v{i}', guard)
+        elif node.kind == 'collect':
+            init.append(f'v{i} = []')
+            stmt = f'v{i}.append({src})'
+        elif node.kind == 'histogram':
+            init.append(f'v{i} = [0] * {node.count}')
+            check = f'0 <= {src} < {node.count}'
+            guard = f'{guard} and {check}' if guard else check
+            stmt = f'v{i}[{src}] += 1'
+        elif node.kind == 'sum':
             init.append(f'v{i} = 0')
             stmt = f'v{i} += {src}'
         else:

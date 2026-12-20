@@ -3,17 +3,22 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
-from conditions import IF, parse_if, render
+from conditions import CHAR, IF, literal, parse_if, render
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
 
-BRACE = re.compile(r'[{}]')
+BRACE = re.compile(CHAR + r'|[{}]')
+CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
+CLASSIFY = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*\)\s*', re.ASCII)
+HIST = re.compile(r'\.\s*histogram\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
 HEADER = re.compile(r"""
-    fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int)\s*\)
+    fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int|str)\s*\)
     \s*(?:->\s*(?P<result>int|i32|\[\s*(?:i32|int)\s*\]))?\s*(?P<io>!io)?\s*
     \{\s*
 """, re.VERBOSE | re.ASCII)
 TAKE = re.compile(r'\.\s*sort\s*\(\s*\)\s*\.\s*take\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
+CHAR_FILTER = re.compile(r'\.\s*filter\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\1\s*'
+                         r'(>=|<=|==|!=|>|<)\s*(' + CHAR + r')\s*\)\s*', re.ASCII)
 STAGE = re.compile(r"""
     \.\s*(filter|map)\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\2\s*
     (>=|<=|==|!=|>|<|\+|-|\*)\s*(-?[0-9]+)\s*\)\s*
@@ -103,6 +108,10 @@ class Graph:
     def scalar(self):
         return self.values[0].dtype == 'i32'
 
+    @property
+    def text(self):
+        return self.values[0].dtype == 'str'
+
     def live(self):
         # Every dependency precedes its users. A trace is observable even if
         # no later expression refers to its result.
@@ -116,7 +125,7 @@ class Graph:
         return keep
 
     def optimize(self):
-        if self.scalar:
+        if self.scalar or self.text:
             return self
         # Collapse an unbranched live graph to the existing backend IR.
         keep = self.live()
@@ -170,7 +179,7 @@ class Graph:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
-            if node.kind == 'take':
+            if node.kind in ('take', 'histogram'):
                 args.append(str(node.count))
             label = ', '.join(labels[i])
             note = ' !io' if node.kind == 'trace' else ''
@@ -195,6 +204,8 @@ def parse_ir(source):
             raise ValueError(f'duplicate function: {name}')
         depth = 1
         for brace in BRACE.finditer(source, header.end()):
+            if brace[0].startswith("'"):
+                continue
             depth += 1 if brace[0] == '{' else -1
             if depth == 0:
                 end = brace.start()
@@ -250,8 +261,11 @@ def parse_ir(source):
 
 def parse_body(source, header, end, entry, multi, build, charge):
     dtype = ''.join(header['input'].split())
-    if entry and dtype not in ('i32', '[i32]'):
-        raise ValueError('entry input must be i32 or [i32]')
+    if entry and dtype not in ('i32', '[i32]', 'str'):
+        raise ValueError('entry input must be i32, [i32] or str')
+    text = dtype == 'str'
+    if text and not entry:
+        raise ValueError('str is supported only on the entry function')
     scalar = dtype == 'i32'
     nodes = [Value('input', dtype)]
     names = {header['arg']: 0}
@@ -334,6 +348,10 @@ def parse_body(source, header, end, entry, multi, build, charge):
             current, pos = operand(pos)
         while source.startswith('.', pos):
             dtype = nodes[current].dtype
+            if dtype == 'str' and (match := CHARS.match(source, pos)):
+                current = append(Value('chars', '[i32]', (current,)))
+                pos = match.end()
+                continue
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
             if scalar and (match := MAP.match(source, pos)):
@@ -341,7 +359,21 @@ def parse_body(source, header, end, entry, multi, build, charge):
                 stage = Stage('map', polynomial=poly)
                 current = append(Value('map', '[int]', (current,), stage))
                 continue
-            if match := END.match(source, pos):
+            if text and (match := CLASSIFY.match(source, pos)):
+                helper = build(match[1], allow_io=False)
+                result = helper.values[helper.result]
+                if (dtype != '[i32]' or not helper.scalar or result.kind != 'if'
+                        or result.inputs != (0,)):
+                    raise ValueError('map requires an i32 classifier returning an if on its input')
+                current = append(Value('classify', '[int]', (current,), condition=result.condition))
+            elif text and (match := HIST.match(source, pos)):
+                size = match[1]
+                if len(size) > 5 or not 1 <= int(size) <= 65536:
+                    raise ValueError('histogram size must be 1..65536')
+                if binding or match.end() != end:
+                    raise ValueError('histogram must be the final operation')
+                current = append(Value('histogram', '[int]', (current,), count=int(size)))
+            elif match := END.match(source, pos):
                 current = append(Value('sum', 'int', (current,)))
             elif match := TAKE.match(source, pos):
                 digits = match[1].lstrip('0') or '0'
@@ -355,6 +387,8 @@ def parse_body(source, header, end, entry, multi, build, charge):
                     if not header['io']:
                         raise ValueError('trace() requires !io before the function body')
                     stage = Stage('trace')
+                elif text and (match := CHAR_FILTER.match(source, pos)):
+                    stage = Stage('filter', match[2], literal(match[3]))
                 elif match := STAGE.match(source, pos):
                     kind, _, op, digits = match.groups()
                     if len(digits.lstrip('-')) > 10:
@@ -389,7 +423,9 @@ def parse_body(source, header, end, entry, multi, build, charge):
     if pos != end:
         raise ValueError(f'unexpected token at character {pos+1}')
     result = nodes[current].dtype
-    if (entry or scalar) and result != 'int' and nodes[current].kind != 'take':
+    if text and result.startswith('[') and nodes[current].kind != 'histogram':
+        current = append(Value('collect', result, (current,)))
+    if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
         raise ValueError('expected a final sum() or sort().take(k)')
     declared = header['result']
     if declared and ''.join(declared.split()) != result:
@@ -413,7 +449,9 @@ def explain(plan, mode):
         io = any(v.kind == 'trace' for v in plan.values)
         reason = ('share element computations across sums' if strategy == 'fused'
                   else 'preserve stage order')
-        return (f'input: [i32]\nresult: {plan.values[plan.result].dtype}\n'
+        if plan.text and strategy == 'fused':
+            reason = 'process code points in one pass'
+        return (f'input: {plan.values[0].dtype}\nresult: {plan.values[plan.result].dtype}\n'
                 f'effects: {"!io" if io else "pure"}\nstrategy: {strategy}\n'
                 f'reason: {reason}')
     steps = plan.analyze()

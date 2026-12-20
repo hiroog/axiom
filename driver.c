@@ -63,11 +63,11 @@ static int record(int first, int stats) {
     }
     c = skip(getchar());
     if ((c != EOF && !(stream && c == '\n')) || ferror(stdin)) goto invalid;
-    if (!axiom_sum(data, n, &result)) {
-        fputs("i64 overflow: use the Python backend\n", stderr);
-        goto done;
+    if (axiom_sum(data, n, &result)) {
+        printf("%" PRId64 "\n", result);
+    } else if (!ax_print_exact(data, n)) {
+        goto memory;
     }
-    printf("%" PRId64 "\n", result);
     if (stream) fflush(stdout);
 #ifdef AXIOM_LEARN
     if (stats) {

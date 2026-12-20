@@ -159,6 +159,25 @@ def indent(code):
     return '\n'.join('    ' + line for line in code.splitlines())
 
 
+def exact_replay(plan):
+    """Translate the original pure stages, retaining every filter in order."""
+    lines = []
+    limbs = 2
+    for stage in plan.stages:
+        if stage.kind == 'filter':
+            lines.append(f'if (!(ax_cmp(x, {stage.value}LL) {stage.op} 0)) continue;')
+        elif stage.op == '*':
+            lines.append(f'ax_mul(&x, {stage.value}LL);')
+            limbs += 2
+        else:
+            value = stage.value if stage.op == '+' else -stage.value
+            lines.append(f'ax_add(&x, ax_small({value}LL, (uint32_t[2]){{0}}));')
+            limbs += 2
+    template = Path(__file__).with_name('wide.c').read_text(encoding='utf-8')
+    return template.replace('@ELEMENT_LIMBS@', str(limbs)).replace(
+        '@STAGES@', indent(indent('\n'.join(lines))))
+
+
 def emit_c(plan, mode='auto', *, parallel=False):
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
     source = kernel(plan, mode, parallel=parallel)
@@ -167,7 +186,7 @@ def emit_c(plan, mode='auto', *, parallel=False):
         profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
         source = ('#define _POSIX_C_SOURCE 200809L\n' + source
                   + f'\n#define AXIOM_KERNEL_ID "{key}"\n' + profile)
-    return source + '\n' + driver
+    return source + '\n' + exact_replay(plan) + '\n' + driver
 
 
 def build_native(code, output, *, parallel=False):

@@ -1,0 +1,8 @@
+fn square(x: int) -> int {
+    x * x
+}
+
+fn main(n: int) -> int {
+    let next = n + 1
+    square(next) - square(n)
+}

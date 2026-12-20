@@ -8,6 +8,15 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
+## int は任意精度、表現はコンパイラが選ぶ
+
+```sh
+echo 1000000000000000000000000000000 | python axiom.py run exact.ax
+python axiom.py check exact.ax --ir
+```
+
+[連続する二乗の差](exact.ax) を関数と let に分けて書いても、auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
+
 ## 変数と計算式を組み合わせる
 
 ```sh
@@ -148,7 +157,7 @@ python axiom.py build positive.ax --target native -o positive
 echo '[-2,0,3,4]' | ./positive
 ```
 
-結果は `14`。実行時にPythonは不要です。`--target c` ならCソースを標準出力に書き出します。対象は副作用のない集約式に限り、符号付き64ビットを超える計算はエラーになります。既定のPython版では多倍長整数が使えます。
+結果は `14`。実行時にPythonは不要です。`--target c` ならCソースを標準出力に書き出します。対象は副作用のない集約式に限ります。生成された実行ファイルは、途中の値や合計が符号付き64ビットを超えたときに、その入力を多倍長で再計算します。
 
 [ビルド方法・最適化の条件・実測結果](docs/native.md)
 

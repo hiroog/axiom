@@ -104,6 +104,10 @@ class Graph:
         return self.values[0].dtype == 'i32'
 
     @property
+    def unbounded(self):
+        return self.values[0].dtype == 'int'
+
+    @property
     def text(self):
         return self.values[0].dtype == 'str'
 
@@ -120,7 +124,7 @@ class Graph:
         return keep
 
     def optimize(self):
-        if self.scalar or self.text:
+        if self.scalar or self.unbounded or self.text:
             return self
         # Collapse an unbranched live graph to the existing backend IR.
         keep = self.live()
@@ -141,6 +145,10 @@ class Graph:
         return self
 
     def strategy(self, mode):
+        if self.unbounded:
+            if mode not in ('auto', 'staged'):
+                raise ValueError('int inputs support auto or staged')
+            return 'exact' if mode == 'auto' else 'staged'
         if self.scalar:
             if mode not in ('auto', 'staged'):
                 raise ValueError('range sums support auto or staged')
@@ -167,7 +175,7 @@ class Graph:
                 args.append(str(node.integer))
             if node.condition:
                 args = [render(node, lambda j: f'%{j}', False)]
-                simplified = render(node, lambda j: f'%{j}')
+                simplified = render(node, lambda j: f'%{j}', input_i32=self.scalar)
                 if simplified != args[0]:
                     args.append('optimized: ' + simplified)
             if node.bounds:
@@ -276,8 +284,8 @@ def parse_ir(source, *, bootstrap=False):
 def parse_body(source, header, tokens, entry, multi, build, charge):
     dtype = header.input
     end = header.body_end
-    if entry and dtype not in ('i32', '[i32]', 'str'):
-        raise ValueError('entry input must be i32, [i32] or str')
+    if entry and dtype not in ('i32', 'int', '[i32]', 'str'):
+        raise ValueError('entry input must be i32, int, [i32] or str')
     text = dtype == 'str'
     if text and not entry:
         raise ValueError('str is supported only on the entry function')
@@ -513,8 +521,8 @@ def explain(plan, mode):
             raise ValueError('sort().take() supports auto, sort, heap or learn')
         return f'input: [i32]\nresult: [i32]\neffects: pure\nselection: {mode}'
     strategy = plan.strategy(mode)
-    if isinstance(plan, Graph) and plan.scalar:
-        return f'input: i32\nresult: int\neffects: pure\nstrategy: {strategy}'
+    if isinstance(plan, Graph) and (plan.scalar or plan.unbounded):
+        return f'input: {plan.values[0].dtype}\nresult: int\neffects: pure\nstrategy: {strategy}'
     if isinstance(plan, Graph):
         io = any(v.kind == 'trace' for v in plan.values)
         reason = ('share element computations across sums' if strategy == 'fused'

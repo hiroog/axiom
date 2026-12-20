@@ -79,8 +79,41 @@ def explain_range(graph):
     return rows
 
 
+def exact_affine(graph):
+    """Derive a cheaper constant or affine expression over mathematical integers."""
+    if not graph.unbounded or len(graph.values) > 256:
+        return None
+    polys = {0: X}
+    live = graph.live()
+    ops = 0
+    for i, node in enumerate(graph.values):
+        if not i or i not in live:
+            continue
+        if node.kind == 'literal':
+            polys[i] = (node.integer,)
+        elif node.kind in ('+', '-', '*'):
+            a, b = node.inputs
+            try:
+                polys[i] = combine(polys[a], node.kind, polys[b])
+            except ValueError:
+                # The polynomial budget bounds compilation, never the answer.
+                return None
+            ops += 1
+        else:
+            return None
+    result = polys[graph.result]
+    if len(result) > 2 or any(c.bit_length() > 512 for c in result):
+        return None
+    cost = 0 if len(result) == 1 else int(result[1] != 1) + int(result[0] != 0)
+    return result if cost < ops else None
+
+
 def lower_range(graph, mode):
-    closed = graph.strategy(mode) == 'closed-form'
+    closed = graph.strategy(mode) in ('closed-form', 'exact')
+    if closed and graph.unbounded:
+        affine = exact_affine(graph)
+        if affine is not None:
+            return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
     arrays, totals = analyze(graph)
     lines = ['def main(data):']
@@ -137,7 +170,7 @@ def lower_range(graph, mode):
             lines.extend(reversed(steps))
             lines.append(f'        v{i} += x')
         elif node.kind == 'if':
-            lines.append(f'    v{i} = {render(node, term, closed)}')
+            lines.append(f'    v{i} = {render(node, term, closed, input_i32=graph.scalar)}')
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')

@@ -6,8 +6,12 @@ from fractions import Fraction
 OPS = {'<': operator.lt, '<=': operator.le, '>': operator.gt,
        '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
 NEGATE = {'<': '>=', '>=': '<', '>': '<=', '<=': '>', '==': '!=', '!=': '=='}
-IF = re.compile(r'if\s+([A-Za-z_]\w*)\s*(<=|>=|==|!=|<|>)\s*(-?[0-9]+)\s*\{\s*', re.ASCII)
-ATOM = re.compile(r'([A-Za-z_]\w*|-?[0-9]+)\s*', re.ASCII)
+CHAR = r"'(?:[^'\\\r\n]|\\[nrtvf0'\\])'"
+NUMBER = rf"(?:-?[0-9]+|{CHAR})"
+ESCAPES = {'n': '\n', 'r': '\r', 't': '\t', 'v': '\v', 'f': '\f',
+           '0': '\0', "'": "'", '\\': '\\'}
+IF = re.compile(r'if\s+([A-Za-z_]\w*)\s*(<=|>=|==|!=|<|>)\s*(' + NUMBER + r')\s*\{\s*', re.ASCII)
+ATOM = re.compile(r'([A-Za-z_]\w*|' + NUMBER + r')\s*', re.ASCII)
 BINARY = re.compile(r'([+*-])\s*', re.ASCII)
 END = re.compile(r'\}\s*', re.ASCII)
 ELSE = re.compile(r'else\b\s*', re.ASCII)
@@ -16,6 +20,12 @@ MIN, MAX = -(2**31), 2**31-1
 
 
 def literal(token):
+    if token.startswith("'"):
+        c = token[1:-1]
+        value = ord(ESCAPES[c[1]] if c.startswith('\\') else c)
+        if 0xD800 <= value <= 0xDFFF:
+            raise ValueError('invalid Unicode character')
+        return value
     if len(token.lstrip('-')) > 10 or not MIN <= int(token) <= MAX:
         raise ValueError('conditional literal must fit i32')
     return int(token)
@@ -38,7 +48,7 @@ def parse_if(source, pos, resolve, nodes):
 
     def atom(at):
         m = need(ATOM, at, 'integer or name')
-        if m[1][0] in '-0123456789':
+        if m[1][0] in "'-0123456789":
             return ('lit', literal(m[1])), m.end()
         return ('ref', slot(m[1])), m.end()
 
@@ -102,6 +112,8 @@ def simplify(tree, facts):
 
 def render(node, term, optimize=True):
     facts = {j: (MIN, MAX, frozenset()) for j, i in enumerate(node.inputs) if i == 0}
+    if node.kind == 'classify':
+        facts[0] = (MIN, MAX, frozenset())
     tree = simplify(node.condition, facts) if optimize else node.condition
 
     def visit(t):

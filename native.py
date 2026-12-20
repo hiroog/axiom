@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from aggregate import affine_sum
 from bounds import MAX, analyze_bounds, constant_sum
 from frontend import Reduction
 from pushdown import pushdown
@@ -42,9 +43,11 @@ def adaptive_loop(fast):
 #if defined(__GNUC__) && !defined(__clang__)
 __attribute__((noinline, optimize("no-tree-vectorize")))
 #endif
-static int64_t plain_sum(const int32_t *data, size_t n) {
+static int64_t plain_sum(const int32_t *data, size_t n, int64_t *out_matches) {
+    int64_t matches = 0;
     int64_t total = 0;
 """ + indent(fast) + """
+    *out_matches = matches;
     return total;
 }
 """
@@ -61,7 +64,7 @@ static int64_t plain_sum(const int32_t *data, size_t n) {
     axiom_last = arm;
     double start = omp_get_wtime();
     if (arm == 0) {
-        total = plain_sum(data, n);
+        total = plain_sum(data, n, &matches);
     } else if (arm == 1) {
         #pragma omp simd reduction(+:total)
 """ + indent(indent(fast)) + """
@@ -113,12 +116,17 @@ def kernel(plan, mode='auto', *, parallel=False):
     count = constant_sum(plan, proof)
     body = [] if count else element_body(plan, proof)
 
-    def loop(add):
-        lines = ['for (size_t i = 0; i < n; ++i) {', '    int64_t x = data[i];']
-        lines.extend('    ' + line for line in body + [add])
+    def loop(add, steps=body, dtype='int64_t'):
+        lines = ['for (size_t i = 0; i < n; ++i) {', f'    {dtype} x = data[i];']
+        lines.extend('    ' + line for line in steps + [add])
         return '\n'.join(lines + ['}'])
 
     policy = ''
+    affine = None if count or may_fail else affine_sum(plan, proof)
+    # Keep the existing checked path when a product cannot be emitted as i64.
+    if affine and affine.native_limit() < (4096 if learn else 1):
+        affine = None
+    needs_count = bool(affine and affine.tests and affine.offset)
     if count:
         # Only the number of matches is reduced. Scale once after dispatch.
         limit = MAX
@@ -126,7 +134,18 @@ def kernel(plan, mode='auto', *, parallel=False):
         fast = loop(f'total += {predicate};') if predicate else ''
     else:
         limit = proof.limit
-        fast = loop('total += x;')
+        if affine:
+            limit = min(limit, affine.native_limit())
+            tests = ' && '.join(f'(x {t.op} ({t.value}LL))' for t in affine.tests)
+            if tests:
+                checks = [f'int accept = {tests};']
+                if needs_count:
+                    checks.append('matches += accept;')
+                fast = loop('total += accept ? x : 0;', checks, 'int32_t')
+            else:
+                fast = loop('total += x;', [])
+        else:
+            fast = loop('total += x;')
         checked = loop('if (__builtin_add_overflow(total, x, &total)) return 0;')
     if parallel:
         # A later multiply by zero can shrink the final bound even though
@@ -151,6 +170,14 @@ def kernel(plan, mode='auto', *, parallel=False):
                     + indent(fast) + '\n} else {\n'
                     '    #pragma omp simd reduction(+:total)\n'
                     + indent(fast) + '\n}')
+    if affine:
+        if needs_count:
+            fast = fast.replace('reduction(+:total)', 'reduction(+:total,matches)')
+        # Both terms and all partial sums are within i64 for n <= limit.
+        size = 'matches' if needs_count else '((int64_t)n)'
+        fast += '\ntotal = ' + affine.formula('total', size) + ';'
+    if needs_count or learn:
+        fast = 'int64_t matches = 0;\n' + fast
     if count:
         code = ''
         if count.weight:

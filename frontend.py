@@ -358,6 +358,21 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
                 if binding or match.end() != end:
                     raise ValueError('histogram must be the final operation')
                 current = append(Value('histogram', '[int]', (current,), count=int(size)))
+            elif not text and not STAGE.match(source, pos) and (match := MAP.match(source, pos)):
+                # Normalize an affine lambda into existing typed map stages.
+                expr, pos = parse_map(source, match)
+                if len(expr.coeffs) > 2:
+                    raise ValueError('array map requires an affine expression')
+                b = expr.coeffs[0]
+                a = expr.coeffs[1] if len(expr.coeffs) == 2 else 0
+                if not all(-2**31 <= k < 2**31 for k in (a, b)):
+                    raise ValueError('normalized array map coefficients must fit i32')
+                stage_number += 1
+                if a != 1 or not b:
+                    current = append(Value('map', '[int]', (current,), Stage('map', '*', a)))
+                if b:
+                    current = append(Value('map', '[int]', (current,), Stage('map', '+', b)))
+                continue
             elif match := END.match(source, pos):
                 current = append(Value('sum', 'int', (current,)))
             elif match := TAKE.match(source, pos):

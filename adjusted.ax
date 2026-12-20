@@ -1,0 +1,4 @@
+fn adjusted(data: [i32]) -> int {
+    let selected = data.map(x => x * 2).filter(y => y >= 7)
+    selected.map(y => 3 * y - 5).sum()
+}

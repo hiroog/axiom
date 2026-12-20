@@ -1,0 +1,3 @@
+fn score(data: [i32]) -> int {
+    data.map(x => x * 3 + 5).sum()
+}

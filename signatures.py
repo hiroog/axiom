@@ -1,4 +1,4 @@
-"""Read one-argument function declarations without parsing their bodies."""
+"""Read function declarations without parsing their bodies."""
 from dataclasses import dataclass
 import re
 
@@ -14,6 +14,13 @@ class Signature:
     column: int
     body_start: int | None
     body_end: int | None
+    extra: tuple[str, ...] = ()
+
+    def __post_init__(self):
+        if self.extra and self.input != 'int':
+            raise ValueError('multiple arguments require int parameters')
+        if len(set((self.argument, *self.extra))) != 1 + len(self.extra):
+            raise ValueError(f'duplicate argument in {self.name}')
 
 
 def position(source, offset):
@@ -76,6 +83,13 @@ class Reader:
         argument = self.name('argument name')
         self.take(':')
         dtype = self.dtype(argument=True)
+        extra = []
+        while self.at(','):
+            self.take()
+            extra.append(self.name('argument name'))
+            self.take(':')
+            if self.dtype(argument=True) != 'int':
+                self.fail('only int parameters in a multi-argument function')
         self.take(')')
         result = None
         if self.at('->'):
@@ -107,7 +121,7 @@ class Reader:
             body_end = self.take('}').start
             body_start = SPACE.match(self.source, opening.end).end()
         return Signature(name, argument, dtype, result, io, start.line, start.column,
-                         body_start, body_end)
+                         body_start, body_end, tuple(extra))
 
 
 SPACE = re.compile(r'\s*', re.ASCII)

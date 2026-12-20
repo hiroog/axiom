@@ -23,7 +23,8 @@ python axiom.py signatures functions.ax
 
 | 項目 | 意味 |
 | --- | --- |
-| name / argument | 関数名と引数名 |
+| name / argument | 関数名と最初の引数名 |
+| extra | 複数の int 引数があるときだけ、2個目以降の名前を順に格納した配列 |
 | input / result | 引数の型と宣言された戻り値の型。戻り値が省略されていれば null |
 | io | 見出しに `!io` があれば true |
 | line / column | fn の位置。行と列は1始まり |
@@ -39,7 +40,7 @@ echo 'fn double(x i32)' | python axiom.py signatures -
 
 `1:13: expected ':', got 'i32'` は、1行13列の i32 の前にコロンが必要という意味です。同名の関数がある場合は、重複した宣言と最初の宣言の位置を表示します。
 
-`signatures` は単独の見出し1つ、または本体付きの関数を1つ以上受け付けます。引数は1つです。本体の字句エラーと波括弧の対応も調べます。関数の中身や戻り値の型が正しいかを調べるには、完全なソースに対して `python axiom.py check functions.ax` を実行します。
+`signatures` は単独の見出し1つ、または本体付きの関数を1つ以上受け付けます。全ての引数が int なら[複数の引数](endpoint.md)を指定できます。本体の字句エラーと波括弧の対応も調べます。関数の中身や戻り値の型が正しいかを調べるには、完全なソースに対して `python axiom.py check functions.ax` を実行します。
 
 ## コンパイラ内での利用
 

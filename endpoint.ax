@@ -1,0 +1,10 @@
+fn affine(x: int, scale: int, offset: int) -> int {
+    x * scale + offset
+}
+
+fn main(lo: int, hi: int, scale: int, offset: int, upper: int) -> int {
+    let left = if scale < 0 { hi } else { lo }
+    let right = if scale < 0 { lo } else { hi }
+    let x = if upper == 0 { left } else { right }
+    affine(x, scale, offset)
+}

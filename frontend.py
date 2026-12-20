@@ -13,7 +13,8 @@ CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
 CLASSIFY = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*\)\s*', re.ASCII)
 HIST = re.compile(r'\.\s*histogram\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
 HEADER = re.compile(r"""
-    fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int|str)\s*\)
+    fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int|str)
+    (?P<extra>(?:\s*,\s*[A-Za-z_]\w*\s*:\s*int)*)\s*\)
     \s*(?:->\s*(?P<result>int|i32|\[\s*(?:i32|int)\s*\]))?\s*(?P<io>!io)?\s*
     \{\s*
 """, re.VERBOSE | re.ASCII)
@@ -98,6 +99,7 @@ class Graph:
     values: tuple[Value, ...]
     names: tuple[tuple[str, int], ...]
     result: int
+    arity: int = 1
 
     @property
     def scalar(self):
@@ -218,7 +220,8 @@ def seed_signatures(source):
         functions[name] = Signature(name, header['arg'], ''.join(header['input'].split()),
                                     ''.join(result.split()) if result else None,
                                     bool(header['io']), *position(source, pos),
-                                    header.end(), brace.start())
+                                    header.end(), brace.start(),
+                                    tuple(re.findall(r',\s*([A-Za-z_]\w*)', header['extra'], re.ASCII)))
         pos = brace.end()
         while pos < len(source) and source[pos].isspace():
             pos += 1
@@ -292,8 +295,9 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     if text and not entry:
         raise ValueError('str is supported only on the entry function')
     scalar = dtype == 'i32'
-    nodes = [Value('input', dtype)]
-    names = {header.argument: 0}
+    params = (header.argument, *header.extra)
+    nodes = [Value('input', dtype) for _ in params]
+    names = {name: i for i, name in enumerate(params)}
 
     def resolve(name):
         if name not in names:
@@ -314,17 +318,21 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         nodes.append(node)
         return len(nodes) - 1
 
-    def inline(callee, arg):
+    def inline(callee, args):
         charge()
         graph = build(callee, allow_io=header.io)
         expected = graph.values[0].dtype
-        if nodes[arg].dtype != expected:
-            raise ValueError(f'{callee} expects {expected}, got {nodes[arg].dtype}')
+        if len(args) != graph.arity:
+            expected_args = 'one argument' if graph.arity == 1 else f'{graph.arity} arguments'
+            raise ValueError(f'{callee} expects {expected_args}, got {len(args)}')
+        for arg in args:
+            if nodes[arg].dtype != expected:
+                raise ValueError(f'{callee} expects {expected}, got {nodes[arg].dtype}')
         if scalar and expected == '[int]':
             raise ValueError('range arrays cannot be passed to array helpers')
         # Use value IDs, never substitute identifiers in source text.
-        ids = [arg]
-        for node in graph.values[1:]:
+        ids = list(args)
+        for node in graph.values[graph.arity:]:
             inputs = tuple(ids[i] for i in node.inputs)
             ids.append(append(replace(node, inputs=inputs)))
         return ids[graph.result]
@@ -472,11 +480,12 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             if peek() == '(' and not (binding and depth == 0 and t.text in names
                                        and t.line < tokens[index].line):
                 take()
-                arg = expression(1, depth+1)
-                if peek() != ')':
-                    fail(f'{t.text} expects one argument and a closing parenthesis')
-                take()
-                value = inline(t.text, arg)
+                args = [expression(1, depth+1)]
+                while peek() == ',':
+                    take()
+                    args.append(expression(1, depth+1))
+                take(')')
+                value = inline(t.text, args)
             else:
                 if t.text not in names:
                     fail(f'undefined name: {t.text}', t)
@@ -528,7 +537,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     declared = header.result
     if declared and declared != result:
         raise ValueError(f'{header.line}:{header.column}: {header.name}: declared {declared}, inferred {result}')
-    return Graph(tuple(nodes), tuple(names.items()), current)
+    return Graph(tuple(nodes), tuple(names.items()), current, len(params))
 
 
 def parse(source):
@@ -542,7 +551,8 @@ def explain(plan, mode):
         return f'input: [i32]\nresult: [i32]\neffects: pure\nselection: {mode}'
     strategy = plan.strategy(mode)
     if isinstance(plan, Graph) and (plan.scalar or plan.unbounded):
-        return f'input: {plan.values[0].dtype}\nresult: int\neffects: pure\nstrategy: {strategy}'
+        dtype = plan.values[0].dtype if plan.arity == 1 else '(' + ', '.join(['int']*plan.arity) + ')'
+        return f'input: {dtype}\nresult: int\neffects: pure\nstrategy: {strategy}'
     if isinstance(plan, Graph):
         io = any(v.kind == 'trace' for v in plan.values)
         reason = ('share element computations across sums' if strategy == 'fused'

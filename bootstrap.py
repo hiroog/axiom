@@ -1,5 +1,6 @@
 """Generate Axiom's compiler components and verify a second build with them."""
 import argparse
+from itertools import combinations_with_replacement, product
 from pathlib import Path
 import subprocess
 import sys
@@ -14,9 +15,27 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / '_search_budget.py'
 LEXER = ROOT / '_lexer.py'
 SYMBOLS = ROOT / '_symbols.py'
+ENDPOINT = ROOT / '_endpoint.py'
 POLICY = ROOT / '_count_policy.py'
 COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'),
-              (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
+              (ENDPOINT, 'endpoint.ax'), (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
+
+
+def seed_endpoint(data):
+    lo, hi, a, b, upper = data
+    return sorted((lo*a+b, hi*a+b))[upper]
+
+
+def verify_endpoints(rule):
+    # Test both sides of the i32 and i64 boundaries and exact large intermediates.
+    edges = (-2**63, -2**31, -1, 0, 1, 2**31-1, 2**63-1)
+    factors = (-2**31, -3, -1, 0, 1, 3, 2**31-1)
+    shifts = (-2**31, -1, 0, 1, 2**31)
+    for (lo, hi), a, b, upper in product(combinations_with_replacement(edges, 2),
+                                          factors, shifts, (0, 1)):
+        case = (lo, hi, a, b, upper)
+        if rule(case) != seed_endpoint(case):
+            raise ValueError(f'endpoint mismatch for {case}')
 
 
 def seed_count(facts):
@@ -42,10 +61,11 @@ def verify_policy(rule):
 def compile_component(name, seed):
     source = (ROOT / name).read_text(encoding='utf-8')
     graph = parse_ir(source, bootstrap=seed)
-    if graph.scalar:
+    if graph.scalar or graph.unbounded:
         body = lower_range(graph, 'auto')
     else:
-        body = lower(graph.optimize(), 'auto', count_rule=seed_count if seed else None)
+        body = lower(graph.optimize(), 'auto', count_rule=seed_count if seed else None,
+                     endpoint=seed_endpoint if seed else None)
     return f'# Generated from {name} by python bootstrap.py\n{body}\n'
 
 
@@ -59,8 +79,10 @@ def generate_lexer():
 
 def check_second_build(folder):
     # This process imports only the newly built tables, never stale installed copies.
+    from _endpoint import main as endpoint
     from _count_policy import main as count_rule
     from lexer import classes, symbols
+    verify_endpoints(endpoint)
     verify_policy(count_rule)
     for table in (classes, symbols):
         expected, actual = table(True), table(False)

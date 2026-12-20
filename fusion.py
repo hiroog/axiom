@@ -1,5 +1,6 @@
 """Lower verified reductions to Python without reordering observable effects."""
 
+from conditions import render
 from frontend import Graph
 
 
@@ -49,6 +50,8 @@ def lower_graph(graph, mode):
             term = f'x {stage.op} {stage.value}'
             expr = (f'[x for x in {src} if {term}]' if node.kind == 'filter'
                     else f'[{term} for x in {src}]')
+        elif node.kind == 'if':
+            expr = render(node, lambda j: f'v{j}', mode != 'staged')
         elif node.kind == 'take':
             expr = f'sorted({src})[:{node.count}]'
         elif node.kind == 'sum':
@@ -95,6 +98,10 @@ def fuse_branches(graph):
         if i == 0 or i not in live:
             continue
         if i in products:
+            continue
+        if node.kind == 'if':
+            expr = render(node, lambda j: f'v{j}')
+            finish.append(f'v{i} = {expr}')
             continue
         if node.kind in ('+', '-', '*'):
             left, right = node.inputs

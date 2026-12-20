@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 
+from conditions import render
 from polynomial import X, antidifference, combine, compose, display, horner, shift
 
 BOUND = r'(?:[A-Za-z_]\w*(?:\s*[+-]\s*[0-9]+)?|-?[0-9]+)'
@@ -86,6 +87,8 @@ def lower_range(graph, mode):
     cached = {}
 
     def term(idx):
+        if idx == 0:
+            return 'data'
         if not closed or idx not in totals:
             return f'v{idx}'
         src, poly = totals[idx]
@@ -131,6 +134,8 @@ def lower_range(graph, mode):
             lines.extend([f'    v{i} = 0', f'    for x in range(lo{src}, hi{src}):'])
             lines.extend(reversed(steps))
             lines.append(f'        v{i} += x')
+        elif node.kind == 'if':
+            lines.append(f'    v{i} = {render(node, term, closed)}')
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')

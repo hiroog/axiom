@@ -1,0 +1,7 @@
+fn positive_square(n: i32) -> int {
+    if n > 0 {
+        if n <= 0 { -1 } else { n * n }
+    } else {
+        0
+    }
+}

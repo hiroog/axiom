@@ -3,9 +3,11 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
+from conditions import IF, parse_if, render
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
 
+BRACE = re.compile(r'[{}]')
 HEADER = re.compile(r"""
     fn\s+(?P<name>[A-Za-z_]\w*)\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*:\s*(?P<input>\[\s*(?:i32|int)\s*\]|i32|int)\s*\)
     \s*(?:->\s*(?P<result>int|i32|\[\s*(?:i32|int)\s*\]))?\s*(?P<io>!io)?\s*
@@ -88,6 +90,7 @@ class Value:
     stage: Stage | None = None
     count: int = 0
     bounds: tuple[Bound, ...] = ()
+    condition: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -156,6 +159,11 @@ class Graph:
         rows = []
         for i, node in enumerate(self.values):
             args = [f'%{idx}' for idx in node.inputs]
+            if node.condition:
+                args = [render(node, lambda j: f'%{j}', False)]
+                simplified = render(node, lambda j: f'%{j}')
+                if simplified != args[0]:
+                    args.append('optimized: ' + simplified)
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
             if node.stage and node.stage.polynomial:
@@ -185,8 +193,13 @@ def parse_ir(source):
         name = header['name']
         if name in functions:
             raise ValueError(f'duplicate function: {name}')
-        end = source.find('}', header.end())
-        if end < 0:
+        depth = 1
+        for brace in BRACE.finditer(source, header.end()):
+            depth += 1 if brace[0] == '{' else -1
+            if depth == 0:
+                end = brace.start()
+                break
+        else:
             raise ValueError(f'missing closing brace for {name}')
         functions[name] = (header, end)
         pos = end + 1
@@ -309,7 +322,10 @@ def parse_body(source, header, end, entry, multi, build, charge):
             if name in names or name == 'let':
                 raise ValueError(f'duplicate or reserved name: {name}')
             pos = binding.end()
-        if scalar and (match := RANGE.match(source, pos)):
+        if IF.match(source, pos):
+            tree, inputs, pos = parse_if(source, pos, resolve, nodes)
+            current = append(Value('if', 'int', inputs, condition=tree))
+        elif scalar and (match := RANGE.match(source, pos)):
             bounds = tuple(endpoint(part, resolve) for part in match.groups())
             inputs = (0,) if any(b.dynamic for b in bounds) else ()
             current = append(Value('range', '[int]', inputs, bounds=bounds))

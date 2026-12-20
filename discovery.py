@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from math import lcm
 
+from conditions import polynomial_at, tests
 from generalize import MAX_TERMS, Proposal, evaluate, pair_limit, trials
 from polynomial import antidifference, display, horner
 from ranges import analyze, shifted_sum
@@ -92,6 +93,14 @@ def intervals(graph, live):
     cuts = {MIN_INPUT, STOP}
     for i in live:
         node = graph.values[i]
+        if node.kind == 'if':
+            for idx, op, k in tests(node.condition):
+                if node.inputs[idx] != 0:
+                    raise BudgetExceeded('conditional on a computed value')
+                if op in ('<', '>=', '==', '!='):
+                    cuts.add(k)
+                if op in ('>', '<=', '==', '!='):
+                    cuts.add(k+1)
         if node.kind != 'range':
             continue
         lo, hi = node.bounds
@@ -109,7 +118,7 @@ def intervals(graph, live):
 
 def identity_for(graph, sums, at):
     """Build the reference polynomial from IR, without the sample values."""
-    values = {}
+    values = {0: (Fraction(0), Fraction(1))}
     live = graph.live()
     for i, node in enumerate(graph.values):
         if i not in live:
@@ -118,6 +127,8 @@ def identity_for(graph, sums, at):
             (lo, hi), poly = sums[i]
             nonempty = hi.dynamic*at + hi.offset > lo.dynamic*at + lo.offset
             values[i] = poly if nonempty else (Fraction(0),)
+        elif node.kind == 'if':
+            values[i] = polynomial_at(node, at, values, arithmetic)
         elif node.kind in ('+', '-', '*') and node.inputs[0] in values and node.inputs[1] in values:
             left, right = node.inputs
             values[i] = arithmetic(values[left], node.kind, values[right])
@@ -178,7 +189,10 @@ class Discovery:
         if not self.pieces:
             raise ValueError('cannot emit unverified candidate')
         lines = ['def main(data):']
-        for p in self.pieces:
+        for i, p in enumerate(self.pieces):
+            # Keep proofs per interval, but emit one guard per run of equal formulas.
+            if i+1 < len(self.pieces) and self.pieces[i+1].coeffs == p.coeffs:
+                continue
             expr = p.formula('data', horner)
             if p.stop == STOP:
                 lines.append(f'    return {expr}')

@@ -1,4 +1,4 @@
-# Axiom 0.19 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.20 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 関数名・引数・型を取り出す
+
+```sh
+echo 'fn double(x: i32)' | python axiom.py signatures -
+python axiom.py signatures functions.ax
+```
+
+1行目では関数名 double、引数名 x、型 i32 を取得できます。2行目はファイル内の全関数の宣言と位置を JSON で返します。[見出しの解析とエラーの読み方](docs/signatures.md)
 
 ## ソースを単語や記号に分ける
 

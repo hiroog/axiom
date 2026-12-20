@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
-from conditions import CHAR, IF, literal, parse_if, render
+from conditions import CHAR, IF, literal, parse_if, parse_token_if, render
 from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
@@ -228,9 +228,10 @@ def seed_signatures(source):
 
 def parse_ir(source, *, bootstrap=False):
     """Collect signatures first, then type-check each body in its own scope."""
+    from lexer import symbols, tokenize
+    priority = symbols(bootstrap)
     bodies = {}
     if bootstrap:
-        from lexer import tokenize
         functions = seed_signatures(source)
         stream = tokenize(source, seed=True)
         for name, sig in functions.items():
@@ -264,7 +265,8 @@ def parse_ir(source, *, bootstrap=False):
         if len(active) >= 64:
             raise ValueError('function nesting exceeds 64')
         active.append(name)
-        graph = parse_body(source, functions[name], bodies[name], name == entry, multi, build, charge)
+        graph = parse_body(source, functions[name], bodies[name], name == entry,
+                           multi, build, charge, priority, bootstrap)
         active.pop()
         graphs[name] = graph
         return graph
@@ -281,7 +283,7 @@ def parse_ir(source, *, bootstrap=False):
     return result
 
 
-def parse_body(source, header, tokens, entry, multi, build, charge):
+def parse_body(source, header, tokens, entry, multi, build, charge, priority, bootstrap):
     dtype = header.input
     end = header.body_end
     if entry and dtype not in ('i32', 'int', '[i32]', 'str'):
@@ -340,7 +342,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
             if scalar and (match := MAP.match(source, pos)):
-                poly, pos = parse_map(source, match)
+                poly, pos = parse_map(source, match, priority)
                 stage = Stage('map', polynomial=poly)
                 current = append(Value('map', '[int]', (current,), stage))
                 continue
@@ -360,7 +362,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
                 current = append(Value('histogram', '[int]', (current,), count=int(size)))
             elif not text and not STAGE.match(source, pos) and (match := MAP.match(source, pos)):
                 # Normalize an affine lambda into existing typed map stages.
-                expr, pos = parse_map(source, match)
+                expr, pos = parse_map(source, match, priority)
                 if len(expr.coeffs) > 2:
                     raise ValueError('array map requires an affine expression')
                 b = expr.coeffs[0]
@@ -409,7 +411,6 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
 
     # Keep token locations until type checking has resolved each operand.
     index = 0
-    priority = {'+': 1, '-': 1, '*': 2}
 
     def peek(offset=0):
         return tokens[index+offset].text if index+offset < len(tokens) else ''
@@ -453,7 +454,10 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
             except ValueError:
                 fail('integer literal must fit i32', t)
             value = append(Value('literal', 'int', integer=number))
-        elif t.text == 'if' and IF.match(source, t.start):
+        elif t.text == 'if' and not bootstrap and peek(1) in COMPARISONS:
+            tree, inputs = parse_token_if(peek, take, fail, resolve, nodes, priority)
+            value = append(Value('if', 'int', inputs, condition=tree))
+        elif t.text == 'if' and bootstrap and IF.match(source, t.start):
             tree, inputs, offset = parse_if(source, t.start, resolve, nodes)
             value = append(Value('if', 'int', inputs, condition=tree))
             skip_to(offset)
@@ -495,7 +499,8 @@ def parse_body(source, header, tokens, entry, multi, build, charge):
         return left
 
     while True:
-        binding = peek() == 'let' and peek(1) not in ('(', '.', '+', '-', '*', '')
+        binding = (peek() == 'let' and peek(1) not in ('(', '.', '')
+                   and priority.get(peek(1), 0) <= 0)
         if binding:
             take()
             label = take()

@@ -7,6 +7,7 @@ import string
 from conditions import CHAR
 
 DIGIT, NAME, SPACE, QUOTE = 1, 2, 3, 4
+OPERATOR, PUNCTUATION = -1, -2
 KEYWORDS = {'fn', 'let', 'if', 'else'}
 PAIRS = {'->', '=>', '==', '!=', '>=', '<='}
 CHARACTER = re.compile(CHAR)
@@ -29,6 +30,18 @@ def classes(seed):
     return {chr(i): lex_class(i) for i in range(128)}
 
 
+@lru_cache(maxsize=2)
+def symbols(seed=False):
+    """Positive entries are infix binding powers. Zero means not a symbol."""
+    if seed:
+        table = dict.fromkeys('=!<>', OPERATOR)
+        table.update(dict.fromkeys('()[]{}:,;.', PUNCTUATION))
+        table.update({'+': 1, '-': 1, '*': 2})
+        return table
+    from _symbols import main as symbol
+    return {chr(i): code for i in range(128) if (code := symbol(i))}
+
+
 @dataclass(frozen=True)
 class Token:
     kind: str
@@ -45,6 +58,7 @@ def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
     # literals and nested braces, but emit only the outer pair of braces.
     depth = 0
     classify = classes(seed).get
+    symbol = symbols(seed).get
     i = line_start = 0
     line = 1
     size = len(source)
@@ -85,10 +99,8 @@ def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
         elif source[start:i+1] in PAIRS:
             i += 1
             kind = 'operator'
-        elif c in '+-*!=<>':
-            kind = 'operator'
-        elif c in '(){}[]:,;.':
-            kind = 'punctuation'
+        elif code := symbol(c):
+            kind = 'punctuation' if code == PUNCTUATION else 'operator'
         else:
             raise ValueError(f'{line}:{column}: unexpected character {c!r}')
         if headers_only:

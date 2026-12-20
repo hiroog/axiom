@@ -1,6 +1,9 @@
-"""Rebuild the compiler's search policy and lexical classifier without importing discovery."""
+"""Generate Axiom's compiler components and verify a second build with them."""
 import argparse
 from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
 
 from frontend import parse_ir
 from ranges import lower_range
@@ -9,27 +12,73 @@ from fusion import lower
 ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / '_search_budget.py'
 LEXER = ROOT / '_lexer.py'
+SYMBOLS = ROOT / '_symbols.py'
+COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'), (OUTPUT, 'search_budget.ax'))
+
+
+def compile_component(name, seed):
+    source = (ROOT / name).read_text(encoding='utf-8')
+    graph = parse_ir(source, bootstrap=seed)
+    body = lower_range(graph, 'auto') if graph.scalar else lower(graph.optimize(), 'auto')
+    return f'# Generated from {name} by python bootstrap.py\n{body}\n'
 
 
 def generate():
-    source = (ROOT / 'search_budget.ax').read_text(encoding='utf-8')
-    body = lower(parse_ir(source, bootstrap=True).optimize(), 'auto')
-    return '# Generated from search_budget.ax by python bootstrap.py\n' + body + '\n'
+    return compile_component('search_budget.ax', True)
 
 
 def generate_lexer():
-    source = (ROOT / 'lexer.ax').read_text(encoding='utf-8')
-    body = lower_range(parse_ir(source, bootstrap=True), 'auto')
-    return '# Generated from lexer.ax by python bootstrap.py\n' + body + '\n'
+    return compile_component('lexer.ax', True)
+
+
+def check_second_build(folder):
+    # This process imports only the newly built tables, never stale installed copies.
+    from lexer import classes, symbols
+    for table in (classes, symbols):
+        expected, actual = table(True), table(False)
+        for i in range(128):
+            if expected.get(chr(i), 0) != actual.get(chr(i), 0):
+                raise ValueError(f'{table.__name__} mismatch for ASCII {i}')
+    for path, name in COMPONENTS:
+        rebuilt = compile_component(name, False).encode('utf-8')
+        if (folder / path.name).read_bytes() != rebuilt:
+            raise ValueError(f'second build differs for {name}')
+
+
+def build():
+    files = {path: compile_component(name, True).encode('utf-8') for path, name in COMPONENTS}
+    with TemporaryDirectory() as tmp:
+        folder = Path(tmp).resolve()
+        for path, contents in files.items():
+            (folder / path.name).write_bytes(contents)
+        # A fresh interpreter avoids both module and classifier caches.
+        check = '''import sys
+from pathlib import Path
+sys.path[:0] = sys.argv[1:3]
+from bootstrap import check_second_build
+try:
+    check_second_build(Path(sys.argv[1]))
+except ValueError as error:
+    sys.exit(str(error))
+'''
+        subprocess.run([sys.executable, '-I', '-B', '-c', check, str(folder), str(ROOT)],
+                       check=True)
+    return files
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true')
     args = parser.parse_args()
-    for path, code in ((LEXER, generate_lexer()), (OUTPUT, generate())):
+    try:
+        files = build()
+    except (ValueError, subprocess.CalledProcessError) as error:
+        parser.error(f'bootstrap failed before updating generated files: {error}')
+    for path, contents in files.items():
         if args.check:
-            if not path.exists() or path.read_text(encoding='utf-8') != code:
+            if not path.exists() or path.read_bytes() != contents:
                 parser.error(f'run python bootstrap.py to refresh {path.name}')
         else:
-            path.write_text(code, encoding='utf-8')
+            path.write_bytes(contents)
+    if args.check:
+        print(f'bootstrap: {len(files)} components identical across both builds and disk')

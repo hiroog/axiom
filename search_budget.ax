@@ -1,7 +1,7 @@
 fn award(history: [i32]) -> [int] {
-    history.map(hit => hit * 6)
+    history.map(hit => 1 + hit * 6)
 }
 
 fn main(history: [i32]) -> int {
-    award(history).map(points => points + 1).sum()
+    award(history).sum()
 }

@@ -238,7 +238,7 @@ def exact_replay(plan):
             limbs += 2
     template = Path(__file__).with_name('wide.c').read_text(encoding='utf-8')
     return template.replace('@ELEMENT_LIMBS@', str(limbs)).replace(
-        '@STAGES@', indent(indent('\n'.join(lines))))
+        '@STAGES@', indent(indent(indent('\n'.join(lines)))))
 
 
 def emit_c(plan, mode='auto', *, parallel=False):
@@ -250,6 +250,15 @@ def emit_c(plan, mode='auto', *, parallel=False):
         profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
         source = ('#define _POSIX_C_SOURCE 200809L\n' + source
                   + f'\n#define AXIOM_KERNEL_ID "{key}"\n' + profile)
+    if not parallel:
+        optimized = pushdown(plan)
+        count = constant_sum(optimized, analyze_bounds(optimized))
+        if count:
+            accept = ' && '.join(f'((x) {t.op} ({t.value}LL))' for t in count.tests)
+            source += f'\n#define AX_WEIGHT ({count.weight}LL)\n'
+            source += f'#define AX_ACCEPT(x) ({accept or "1"})\n'
+        else:
+            source += '\n#define AX_BLOCK 16384\n'
     return source + '\n' + exact_replay(plan) + '\n' + driver
 
 

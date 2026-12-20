@@ -38,24 +38,15 @@ static int integer(int *cursor, int32_t *out) {
 }
 
 static int record(int first, int stats) {
-    int32_t *data = NULL;
-    size_t n = 0, cap = 0;
+    ax_record state = {0};
     int status = 1;
-    int64_t result;
     if (skip(first) != '[') goto invalid;
     int c = skip(getchar());
     if (c != ']') {
         for (;;) {
             int32_t x;
             if (!integer(&c, &x)) goto invalid;
-            if (n == cap) {
-                if (cap > SIZE_MAX / sizeof(*data) / 2) goto memory;
-                cap = cap ? cap * 2 : 256;
-                int32_t *next = realloc(data, cap * sizeof(*data));
-                if (!next) goto memory;
-                data = next;
-            }
-            data[n++] = x;
+            if (!ax_push(&state, x)) goto memory;
             if (c == ']') break;
             if (c != ',') goto invalid;
             c = skip(getchar());
@@ -63,17 +54,14 @@ static int record(int first, int stats) {
     }
     c = skip(getchar());
     if ((c != EOF && !(stream && c == '\n')) || ferror(stdin)) goto invalid;
-    if (axiom_sum(data, n, &result)) {
-        printf("%" PRId64 "\n", result);
-    } else if (!ax_print_exact(data, n)) {
-        goto memory;
-    }
+    // Never publish partial results for malformed or truncated records.
+    if (!ax_finish(&state)) goto memory;
     if (stream) fflush(stdout);
 #ifdef AXIOM_LEARN
     if (stats) {
         const char *name = axiom_last < 0 ? "checked" : axiom_last == 0 ? "plain" :
                            axiom_last == 1 ? "simd" : "parallel";
-        fprintf(stderr, "n=%zu mode=%s requested_threads=%d phase=%s\n", n, name,
+        fprintf(stderr, "n=%zu mode=%s requested_threads=%d phase=%s\n", state.seen, name,
                 axiom_last > 1 ? axiom_last : 1, axiom_phase);
     }
 #else
@@ -87,7 +75,7 @@ invalid:
 memory:
     fputs("input too large or out of memory\n", stderr);
 done:
-    free(data);
+    ax_destroy(&state);
     return status;
 }
 

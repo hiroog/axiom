@@ -71,19 +71,7 @@ static inline void ax_mul(ax_wide *a, int64_t k) {
     }
 }
 
-static int ax_print_exact(const int32_t *data, size_t n) {
-    // Each map adds at most two limbs. The sum needs at most ceil(bits/29)
-    // more since n fits in size_t and 10^9 > 2^29.
-    const size_t capacity = @ELEMENT_LIMBS@ULL + (sizeof(size_t)*CHAR_BIT + 28)/29;
-    if (capacity > SIZE_MAX / (2 * sizeof(uint32_t))) return 0;
-    uint32_t *storage = calloc(2 * capacity, sizeof(*storage));
-    if (!storage) return 0;
-    ax_wide total = {storage, 0, 0};
-    for (size_t i = 0; i < n; ++i) {
-        ax_wide x = ax_small(data[i], storage + capacity);
-@STAGES@
-        ax_add(&total, x);
-    }
+static void ax_print(ax_wide total) {
     if (total.sign < 0) putchar('-');
     if (total.len == 0) putchar('0');
     else {
@@ -92,6 +80,118 @@ static int ax_print_exact(const int32_t *data, size_t n) {
             printf("%09" PRIu32, total.d[i]);
     }
     putchar('\n');
-    free(storage);
+}
+
+// The magnitude of INT64_MIN must be computed in unsigned arithmetic.
+static ax_wide ax_i64(int64_t value, uint32_t *d) {
+    uint64_t mag = value < 0 ? UINT64_C(0) - (uint64_t)value : (uint64_t)value;
+    size_t len = 0;
+    while (mag) {
+        d[len++] = mag % AX_BASE;
+        mag /= AX_BASE;
+    }
+    return (ax_wide){d, len, (value > 0) - (value < 0)};
+}
+
+#ifdef AX_WEIGHT
+// A fixed contribution needs only a counter while validating the record.
+typedef struct {
+    size_t seen, matches;
+} ax_record;
+
+static int ax_push(ax_record *s, int32_t x) {
+    if (s->seen == SIZE_MAX) return 0;
+    ++s->seen;
+    s->matches += AX_ACCEPT(x);
     return 1;
 }
+
+static int ax_finish(ax_record *s) {
+    int64_t result;
+    if (!__builtin_mul_overflow(s->matches, AX_WEIGHT, &result)) {
+        printf("%" PRId64 "\n", result);
+        return 1;
+    }
+    // Multiply by a size_t through doubling. Both magnitudes fit in
+    // 64 + sizeof(size_t)*CHAR_BIT bits; ax_mul only receives 2.
+    enum { limbs = (64 + sizeof(size_t)*CHAR_BIT + 28) / 29 };
+    uint32_t a[limbs], b[limbs];
+    ax_wide term = ax_i64(AX_WEIGHT, a), total = {b, 0, 0};
+    for (size_t k = s->matches; k; k >>= 1) {
+        if (k & 1) ax_add(&total, term);
+        if (k > 1) ax_mul(&term, 2);
+    }
+    ax_print(total);
+    return 1;
+}
+
+static void ax_destroy(ax_record *s) { (void)s; }
+#else
+typedef struct {
+    size_t seen, n, cap;
+    int32_t *data;
+    int64_t partial;
+    ax_wide total;
+} ax_record;
+
+static int ax_flush(ax_record *s) {
+    int64_t part, next;
+    int fits = axiom_sum(s->data, s->n, &part);
+    if (!s->total.d && fits && !__builtin_add_overflow(s->partial, part, &next)) {
+        s->partial = next;
+        s->n = 0;
+        return 1;
+    }
+    // Two limbs per map, plus enough for the sum over the entire record.
+    const size_t capacity = @ELEMENT_LIMBS@ULL + (sizeof(size_t)*CHAR_BIT + 28)/29;
+    if (!s->total.d) {
+        if (capacity > SIZE_MAX / (2 * sizeof(uint32_t))) return 0;
+        uint32_t *digits = calloc(2 * capacity, sizeof(*digits));
+        if (!digits) return 0;
+        s->total = ax_i64(s->partial, digits);
+    }
+    uint32_t *work = s->total.d + capacity;
+    if (fits) {
+        ax_add(&s->total, ax_i64(part, work));
+    } else {
+        // Only this block needs replay. The earlier exact total stays intact.
+        for (size_t i = 0; i < s->n; ++i) {
+            ax_wide x = ax_small(s->data[i], work);
+@STAGES@
+            ax_add(&s->total, x);
+        }
+    }
+    s->n = 0;
+    return 1;
+}
+
+static int ax_push(ax_record *s, int32_t x) {
+    if (s->seen == SIZE_MAX) return 0;
+    ++s->seen;
+#ifdef AX_BLOCK
+    if (s->n == AX_BLOCK && !ax_flush(s)) return 0;
+#endif
+    if (s->n == s->cap) {
+        if (s->cap > SIZE_MAX / sizeof(*s->data) / 2) return 0;
+        size_t cap = s->cap ? s->cap * 2 : 256;
+        int32_t *next = realloc(s->data, cap * sizeof(*s->data));
+        if (!next) return 0;
+        s->data = next;
+        s->cap = cap;
+    }
+    s->data[s->n++] = x;
+    return 1;
+}
+
+static int ax_finish(ax_record *s) {
+    if (!ax_flush(s)) return 0;
+    if (s->total.d) ax_print(s->total);
+    else printf("%" PRId64 "\n", s->partial);
+    return 1;
+}
+
+static void ax_destroy(ax_record *s) {
+    free(s->total.d);
+    free(s->data);
+}
+#endif

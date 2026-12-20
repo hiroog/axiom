@@ -24,7 +24,16 @@ class Proof(NamedTuple):
         return MAX // max(1, self.bound)
 
 
-def analyze_bounds(plan, *, endpoint=None):
+class Fit(IntEnum):
+    SAFE = 0
+    PARTIAL = 1
+    OUTSIDE = 2
+    INVALID = 3
+
+
+def analyze_bounds(plan, *, endpoint=None, fit=None):
+    if fit is None:
+        from _interval_fit import main as fit
     if endpoint is None:
         from _endpoint import main as endpoint
     plan.strategy('fused')
@@ -53,13 +62,17 @@ def analyze_bounds(plan, *, endpoint=None):
             # Compute both ends from the same input interval before clipping.
             lo, hi = (endpoint((lo, hi, scale, offset, 0)),
                       endpoint((lo, hi, scale, offset, 1)))
-            checked = lo < MIN or hi > MAX
+            status = Fit(fit((lo, hi, MIN, MAX)))
+            if status == Fit.INVALID:
+                raise ValueError('invalid interval in bounds analysis')
+            checked = status != Fit.SAFE
             action = 'checked' if checked else 'safe'
             may_fail |= checked
             # Overflow exits to exact replay. Keep the successful interval
             # and conservatively forget any holes after arithmetic.
-            lo, hi = max(MIN, lo), min(MAX, hi)
-            domain = (lo, hi, frozenset()) if lo <= hi else None
+            if status == Fit.PARTIAL:
+                lo, hi = max(MIN, lo), min(MAX, hi)
+            domain = None if status == Fit.OUTSIDE else (lo, hi, frozenset())
         steps.append(Step(action, domain[:2] if domain else None))
     bound = max(abs(domain[0]), abs(domain[1])) if domain else 0
     return Proof(steps, bound, may_fail)
@@ -71,6 +84,9 @@ def explain_bounds(plan):
     for i, (action, interval) in enumerate(proof.steps, 1):
         span = f'[{interval[0]}, {interval[1]}]' if interval else 'empty'
         yield f'  stage {i}: {action} {span}'
+        if action == 'checked':
+            status = 'partial' if interval else 'outside'
+            yield f'    interval_fit.ax: {status} before i64 clipping'
     limit = f'n <= {proof.limit}' if proof.bound else 'all lengths'
     yield f'  unchecked sum: {limit}'
 

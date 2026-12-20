@@ -1,12 +1,14 @@
 """Generate Axiom's compiler components and verify a second build with them."""
 import argparse
+import ast
+import inspect
 from itertools import combinations_with_replacement, product
 from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from bounds import Choice, Fact
+from bounds import Choice, Fact, Fit
 from frontend import parse_ir
 from ranges import lower_range
 from fusion import lower
@@ -15,10 +17,65 @@ ROOT = Path(__file__).resolve().parent
 OUTPUT = ROOT / '_search_budget.py'
 LEXER = ROOT / '_lexer.py'
 SYMBOLS = ROOT / '_symbols.py'
+INTERVAL = ROOT / '_interval_fit.py'
 ENDPOINT = ROOT / '_endpoint.py'
 POLICY = ROOT / '_count_policy.py'
 COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'),
-              (ENDPOINT, 'endpoint.ax'), (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
+              (ENDPOINT, 'endpoint.ax'), (INTERVAL, 'interval_fit.ax'),
+              (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
+
+
+def seed_fit(data):
+    lo, hi, minimum, maximum = data
+    if lo > hi or minimum > maximum:
+        return Fit.INVALID
+    intersection = max(lo, minimum), min(hi, maximum)
+    if intersection[0] > intersection[1]:
+        return Fit.OUTSIDE
+    return Fit.SAFE if intersection == (lo, hi) else Fit.PARTIAL
+
+
+def order_only(source):
+    """Check the generated classifier before relying on finite order coverage."""
+    def operand(node):
+        return (isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name)
+                and node.value.id == 'data' and isinstance(node.slice, ast.Constant)
+                and type(node.slice.value) is int and 0 <= node.slice.value < 4)
+
+    def decision(node):
+        if isinstance(node, ast.Constant):
+            return type(node.value) is int
+        if not isinstance(node, ast.IfExp):
+            return False
+        test = node.test
+        return (isinstance(test, ast.Compare) and len(test.ops) == 1
+                and isinstance(test.ops[0], (ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE))
+                and operand(test.left) and operand(test.comparators[0])
+                and decision(node.body) and decision(node.orelse))
+
+    match ast.parse(source).body:
+        case [ast.FunctionDef(name='main', body=[
+            ast.Assign(targets=[ast.Name(id=target)], value=expr),
+            ast.Return(value=ast.Name(id=result))])]:
+            return target == result and decision(expr)
+        case _:
+            return False
+
+
+def order_cases():
+    # Replace distinct inputs in increasing order by 0, 1, ... . Equal
+    # inputs keep the same rank. These are all weak orders of four values.
+    for case in product(range(4), repeat=4):
+        if len(set(case)) == max(case) + 1:
+            yield case
+
+
+def verify_fit(rule):
+    if not order_only(inspect.getsource(rule)):
+        raise ValueError('interval_fit must compare only its four inputs')
+    for case in order_cases():
+        if rule(case) != seed_fit(case):
+            raise ValueError(f'interval_fit mismatch for {case}')
 
 
 def seed_endpoint(data):
@@ -65,7 +122,7 @@ def compile_component(name, seed):
         body = lower_range(graph, 'auto')
     else:
         body = lower(graph.optimize(), 'auto', count_rule=seed_count if seed else None,
-                     endpoint=seed_endpoint if seed else None)
+                     endpoint=seed_endpoint if seed else None, fit=seed_fit if seed else None)
     return f'# Generated from {name} by python bootstrap.py\n{body}\n'
 
 
@@ -79,9 +136,11 @@ def generate_lexer():
 
 def check_second_build(folder):
     # This process imports only the newly built tables, never stale installed copies.
+    from _interval_fit import main as fit
     from _endpoint import main as endpoint
     from _count_policy import main as count_rule
     from lexer import classes, symbols
+    verify_fit(fit)
     verify_endpoints(endpoint)
     verify_policy(count_rule)
     for table in (classes, symbols):
@@ -132,4 +191,4 @@ if __name__ == '__main__':
             path.write_bytes(contents)
     if args.check:
         print(f'bootstrap: {len(files)} components identical across both builds and disk, '
-              f'{1 << len(Fact)} count decisions verified')
+              f'{1 << len(Fact)} count decisions, {sum(1 for _ in order_cases())} interval orders verified')

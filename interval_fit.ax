@@ -1,0 +1,9 @@
+fn interval_fit(lo: int, hi: int, minimum: int, maximum: int) -> int {
+    if lo > hi { 3 }
+    else if minimum > maximum { 3 }
+    else if hi < minimum { 2 }
+    else if lo > maximum { 2 }
+    else if lo < minimum { 1 }
+    else if hi > maximum { 1 }
+    else { 0 }
+}

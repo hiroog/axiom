@@ -8,14 +8,14 @@ from pushdown import pushdown
 from segments import combine_sums
 
 
-def lower(plan, mode, *, count_rule=None, endpoint=None):
+def lower(plan, mode, *, count_rule=None, endpoint=None, fit=None):
     if isinstance(plan, Graph):
         return lower_graph(plan, mode)
     staged = plan.strategy(mode) == 'staged'
     lines = ['def main(data):']
     if not staged:
         plan = pushdown(plan)
-        proof = analyze_bounds(plan, endpoint=endpoint)
+        proof = analyze_bounds(plan, endpoint=endpoint, fit=fit)
         count = constant_sum(plan, proof, count_rule)
         if count is not None:
             return lines[0] + '\n    return ' + count.expression(python=True)

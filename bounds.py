@@ -1,4 +1,5 @@
 """Forward integer facts on the successful path of the native i64 kernel."""
+from enum import IntEnum
 from typing import NamedTuple
 
 from conditions import NEGATE, restrict
@@ -89,30 +90,68 @@ class Count(NamedTuple):
         return count if self.weight == 1 else f'{count} * {self.weight}'
 
 
-def constant_sum(plan, proof):
-    """Recognize a constant contribution after pushdown, before codegen."""
-    if proof.may_fail or proof.bound > MAX or not proof.steps:
-        return None
-    if proof.bound == 0:
-        return Count(0, ())
-    lo, hi = proof.steps[-1].interval
-    if lo != hi:
-        return None
-    # Only input predicates can be evaluated directly on data.
-    seen_map = False
-    for stage in plan.stages:
-        if stage.kind == 'map':
-            seen_map = True
-        elif seen_map:
-            return None
+class Fact(IntEnum):
+    MAY_OVERFLOW = 1
+    TOO_WIDE = 2
+    NO_STEPS = 3
+    ZERO = 4
+    VARIES = 5
+    LATE_FILTER = 6
+    SINGLE_INPUT = 7
+    FILTERED = 8
+
+
+class Choice(IntEnum):
+    KEEP = 0
+    RETURN_ZERO = 1
+    USE_LENGTH = 2
+    COUNT_VALUE = 3
+    COUNT_MATCHES = 4
+
+
+def count_decision(plan, proof, rule=None):
+    """Collect independent facts; the generated component decides their priority."""
+    if rule is None:
+        from _count_policy import main as rule
+    final = proof.steps[-1].interval if proof.steps else None
     tests = []
-    for stage, step in zip(plan.stages, proof.steps):
-        if stage.kind != 'filter':
-            break
-        if step.action == 'test':
-            tests.append(stage)
-        left, right = step.interval
-        if left == right:
-            # A nonempty final domain proves later filters accept this value.
-            return Count(lo, (Stage('filter', '==', left),))
-    return Count(lo, tuple(tests))
+    single = None
+    mapped = late = False
+    for i, stage in enumerate(plan.stages):
+        if stage.kind == 'map':
+            mapped = True
+        elif mapped:
+            late = True
+        elif i < len(proof.steps):
+            step = proof.steps[i]
+            if step.action == 'test':
+                tests.append(stage)
+            if step.interval and step.interval[0] == step.interval[1]:
+                single = step.interval[0]
+    flags = (
+        (Fact.MAY_OVERFLOW, proof.may_fail),
+        (Fact.TOO_WIDE, proof.bound > MAX),
+        (Fact.NO_STEPS, not proof.steps),
+        (Fact.ZERO, proof.bound == 0),
+        (Fact.VARIES, final and final[0] != final[1]),
+        (Fact.LATE_FILTER, late),
+        (Fact.SINGLE_INPUT, single is not None),
+        (Fact.FILTERED, tests),
+    )
+    facts = tuple(tag.value for tag, present in flags if present)
+    choice = Choice(rule(facts))
+    if choice == Choice.KEEP:
+        count = None
+    elif choice == Choice.RETURN_ZERO:
+        count = Count(0, ())
+    elif choice == Choice.USE_LENGTH:
+        count = Count(final[0], ())
+    elif choice == Choice.COUNT_VALUE:
+        count = Count(final[0], (Stage('filter', '==', single),))
+    else:
+        count = Count(final[0], tuple(tests))
+    return choice, facts, count
+
+
+def constant_sum(plan, proof, rule=None):
+    return count_decision(plan, proof, rule)[2]

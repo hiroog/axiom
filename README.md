@@ -1,4 +1,4 @@
-# Axiom 0.30 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.31 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -10,7 +10,14 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 
 ## Axiom でコンパイラの一部を作る
 
-v0.30 では [記号と演算子の優先順位](symbols.ax) を Axiom で定義しています。`python bootstrap.py --check` は文字分類・記号分類・探索方針の3部品を生成し、新しい分類器で同じソースを読み直して生成物の一致を確認します。[仕組みと検証手順](docs/bootstrap.md)
+v0.31 では、合計を件数から求められるかを [Axiom で書いた最適化規則](count_policy.ax) が判断します。規則自体の8組の集計も、Axiom が1つのループにまとめます。[判断の仕組み](docs/count_policy.md)
+
+```sh
+python axiom.py check inverse.ax --ir
+python bootstrap.py --check
+```
+
+[文字分類・記号分類・件数への変換・探索方針の4部品](docs/bootstrap.md) を2回生成し、生成物と全256通りの判断を照合します。
 
 ## int は任意精度、表現はコンパイラが選ぶ
 

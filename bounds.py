@@ -1,0 +1,69 @@
+"""Forward integer facts on the successful path of the native i64 kernel."""
+from typing import NamedTuple
+
+from conditions import NEGATE, restrict
+
+MIN = -(2**63)
+MAX = 2**63 - 1
+
+
+class Step(NamedTuple):
+    action: str
+    interval: tuple[int, int] | None
+
+
+class Proof(NamedTuple):
+    steps: list[Step]
+    bound: int
+    may_fail: bool
+
+    @property
+    def limit(self):
+        return MAX // max(1, self.bound)
+
+
+def analyze_bounds(plan):
+    plan.strategy('fused')
+    domain = (-2**31, 2**31 - 1, frozenset())
+    steps = []
+    may_fail = False
+    for stage in plan.stages:
+        if domain is None:
+            break
+        lo, hi, _ = domain
+        op, k = stage.op, stage.value
+        if stage.kind == 'filter':
+            passing = restrict(domain, op, k)
+            if passing is None:
+                action = 'never'
+            elif restrict(domain, NEGATE[op], k) is None:
+                action = 'always'
+            else:
+                action = 'test'
+            domain = passing
+        else:
+            if op == '*':
+                lo, hi = sorted((lo * k, hi * k))
+            else:
+                delta = k if op == '+' else -k
+                lo, hi = lo + delta, hi + delta
+            checked = lo < MIN or hi > MAX
+            action = 'checked' if checked else 'safe'
+            may_fail |= checked
+            # Overflow exits to exact replay. Keep the successful interval
+            # and conservatively forget any holes after arithmetic.
+            lo, hi = max(MIN, lo), min(MAX, hi)
+            domain = (lo, hi, frozenset()) if lo <= hi else None
+        steps.append(Step(action, domain[:2] if domain else None))
+    bound = max(abs(domain[0]), abs(domain[1])) if domain else 0
+    return Proof(steps, bound, may_fail)
+
+
+def explain_bounds(plan):
+    proof = analyze_bounds(plan)
+    yield 'native i64 (successful path):'
+    for i, (action, interval) in enumerate(proof.steps, 1):
+        span = f'[{interval[0]}, {interval[1]}]' if interval else 'empty'
+        yield f'  stage {i}: {action} {span}'
+    limit = f'n <= {proof.limit}' if proof.bound else 'all lengths'
+    yield f'  unchecked sum: {limit}'

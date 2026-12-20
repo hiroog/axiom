@@ -1,4 +1,4 @@
-# Axiom 0.26 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.27 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -24,6 +24,8 @@ python axiom.py check exact.ax --ir
 v0.25 ではさらに、各項が同じ値になると証明できれば合計を件数から求めます。[inverse.ax](inverse.ax) の Python 版は `return data.count(0)` になります。[適用条件と測定例](docs/counting.md)
 
 v0.26 では [要素ごとの掛け算と加算](docs/aggregate.md) を集計の外に出します。[affine.ax](affine.ax) と [条件付きの例](adjusted.ax) を `check --ir` で確認できます。
+
+v0.27 では [複数の合計を区間ごとにまとめます](docs/segments.md)。[差が一定の例](balance.ax) は長さだけを参照し、[条件が入力全体を覆う例](split.ax) は条件判定を省きます。
 
 ## 変数と計算式を組み合わせる
 

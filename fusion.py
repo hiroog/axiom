@@ -5,6 +5,7 @@ from bounds import analyze_bounds, constant_sum
 from conditions import render
 from frontend import Graph
 from pushdown import pushdown
+from segments import combine_sums
 
 
 def lower(plan, mode):
@@ -44,7 +45,8 @@ def lower(plan, mode):
 
 def lower_graph(graph, mode):
     if graph.strategy(mode) == 'fused':
-        return fuse_branches(graph)
+        combined = combine_sums(graph)
+        return combined.python() if combined else fuse_branches(graph)
     lines = ['def main(data):', '    v0 = data']
     live = graph.live()
     for i, node in enumerate(graph.values):

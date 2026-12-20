@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from bootstrap import LEXER, OUTPUT, ROOT, generate_lexer
+from bootstrap import LEXER, SYMBOLS, OUTPUT, ROOT, generate_lexer
 from frontend import parse_ir
 from lexer import tokenize
 from ranges import lower_range
@@ -92,10 +92,31 @@ class LexerTests(unittest.TestCase):
     def test_clean_bootstrap(self):
         with TemporaryDirectory() as folder:
             for name in ('bootstrap.py','lexer.py','frontend.py','signatures.py','polynomial.py','conditions.py',
-                         'ranges.py','pushdown.py','bounds.py','aggregate.py','identities.py','segments.py','fusion.py','lexer.ax','search_budget.ax'):
+                         'ranges.py','pushdown.py','bounds.py','aggregate.py','identities.py',
+                         'segments.py','fusion.py','lexer.ax','symbols.ax','search_budget.ax'):
                 shutil.copy(ROOT/name, folder)
             subprocess.run([sys.executable, 'bootstrap.py'], cwd=folder, check=True)
-            for generated in (LEXER, OUTPUT):
+            for generated in (LEXER, SYMBOLS, OUTPUT):
+                self.assertEqual((Path(folder)/generated.name).read_bytes(), generated.read_bytes())
+            # A stale generated module must neither be imported nor silently
+            # accepted during a check. The seed must be able to repair it.
+            symbols = Path(folder)/SYMBOLS.name
+            symbols.write_text("raise RuntimeError('stale table')\n")
+            cmd = [sys.executable, 'bootstrap.py']
+            checked = subprocess.run(cmd+['--check'], cwd=folder, capture_output=True, text=True)
+            self.assertNotEqual(checked.returncode, 0)
+            self.assertIn('refresh _symbols.py', checked.stderr)
+            self.assertNotIn('stale table', checked.stderr)
+            subprocess.run(cmd, cwd=folder, check=True)
+            self.assertEqual(symbols.read_bytes(), SYMBOLS.read_bytes())
+
+            # A grammar disagreement must fail before updating any artifact.
+            rules = Path(folder)/'symbols.ax'
+            rules.write_text(rules.read_text().replace("'*' { 2 }", "'*' { 1 }"))
+            rejected = subprocess.run(cmd, cwd=folder, capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn('symbols mismatch for ASCII 42', rejected.stderr)
+            for generated in (LEXER, SYMBOLS, OUTPUT):
                 self.assertEqual((Path(folder)/generated.name).read_bytes(), generated.read_bytes())
         self.assertEqual(LEXER.read_text(), generate_lexer())
         normal = lower_range(parse_ir((ROOT/'lexer.ax').read_text()), 'auto')

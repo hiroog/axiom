@@ -78,7 +78,7 @@ MAP = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*=>\s*', re.ASCII)
 TOKEN = re.compile(r'([A-Za-z_]\w*|[0-9]+|[()+*-])\s*', re.ASCII)
 
 
-def parse_map(source, header):
+def parse_map(source, header, priority):
     """Parse a polynomial without evaluating source text or emitting user names."""
     pos = header.end()
     var = header[1]
@@ -120,16 +120,11 @@ def parse_map(source, header):
             raise ValueError('polynomial literal must fit i32')
         return (value,)
 
-    def product():
+    def expression(minimum=1):
         value = atom()
-        while peek() == '*':
-            value = combine(value, consume(), atom())
-        return value
-
-    def expression():
-        value = product()
-        while peek() in ('+', '-'):
-            value = combine(value, consume(), product())
+        while priority.get(peek(), 0) >= minimum:
+            op = consume()
+            value = combine(value, op, expression(priority[op] + 1))
         return value
 
     coeffs = expression()

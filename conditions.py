@@ -31,6 +31,77 @@ def literal(token):
     return int(token)
 
 
+def parse_token_if(peek, take, fail, resolve, nodes, priority):
+    """Read a conditional after its first 'if' from the body token stream."""
+    slots = {}
+
+    def slot(token):
+        if token.kind not in ('identifier', 'keyword'):
+            fail('expected a name', token)
+        try:
+            idx = resolve(token.text)
+        except ValueError as error:
+            fail(str(error), token)
+        if nodes[idx].dtype not in ('int', 'i32'):
+            fail('if requires integer values', token)
+        return slots.setdefault(idx, len(slots))
+
+    def number(token):
+        digits = token.text
+        if digits == '-':
+            value = take()
+            if value.kind != 'integer' or token.end != value.start:
+                fail('expected digits after minus', token)
+            digits += value.text
+        elif token.kind not in ('integer', 'character'):
+            fail('expected integer or character literal', token)
+        try:
+            return literal(digits)
+        except ValueError as error:
+            fail(str(error), token)
+
+    def atom():
+        token = take()
+        if token.kind in ('identifier', 'keyword'):
+            return ('ref', slot(token))
+        return ('lit', number(token))
+
+    def branch(depth):
+        if depth > 48:
+            fail('conditional nesting exceeds 48')
+        if peek() == 'if' and peek(2) in OPS:
+            take('if')
+            return condition(depth)
+        left = atom()
+        if priority.get(peek(), 0) > 0:
+            return (take().text, left, atom())
+        return left
+
+    def condition(depth):
+        if depth > 48:
+            fail('conditional nesting exceeds 48')
+        idx = slot(take())
+        op = take()
+        if op.text not in OPS:
+            fail('expected comparison', op)
+        k = number(take())
+        take('{')
+        yes = branch(depth+1)
+        take('}')
+        take('else')
+        if peek() == 'if':
+            take('if')
+            no = condition(depth+1)
+        else:
+            take('{')
+            no = branch(depth+1)
+            take('}')
+        return ('if', idx, op.text, k, yes, no)
+
+    tree = condition(0)
+    return tree, tuple(slots)
+
+
 def parse_if(source, pos, resolve, nodes):
     slots = {}
 

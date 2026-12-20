@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 import re
 
+from polynomial import X, antidifference, combine, compose, display, horner, shift
+
 BOUND = r'(?:[A-Za-z_]\w*(?:\s*[+-]\s*[0-9]+)?|-?[0-9]+)'
 RANGE = re.compile(rf'range\s*\(\s*({BOUND})\s*,\s*({BOUND})\s*\)\s*', re.ASCII)
 
@@ -31,14 +33,84 @@ def endpoint(text, resolve):
     return Bound(bool(match), int(digits))
 
 
+def analyze(graph):
+    """Keep a polynomial per array and fold linear combinations per source."""
+    live = graph.live()
+    arrays, totals = {}, {}
+    for i, node in enumerate(graph.values):
+        if i not in live:
+            continue
+        if node.kind == 'range':
+            arrays[i] = (i, X)
+        elif node.kind == 'map':
+            src, poly = arrays[node.inputs[0]]
+            arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly))
+        elif node.kind == 'sum':
+            totals[i] = arrays[node.inputs[0]]
+        elif node.kind in ('+', '-'):
+            left, right = node.inputs
+            if left in totals and right in totals:
+                src, a = totals[left]
+                other, b = totals[right]
+                if src == other:
+                    totals[i] = (src, combine(a, node.kind, b))
+    return arrays, totals
+
+
+def shifted_sum(q, bounds):
+    lo, hi = bounds
+    def substitute(bound):
+        shifted = shift(q, bound.offset)
+        return shifted if bound.dynamic else (shifted[0],) + (0,) * (len(q)-1)
+    return tuple(b - a for b, a in zip(substitute(hi), substitute(lo)))
+
+
+def explain_range(graph):
+    _, totals = analyze(graph)
+    rows = []
+    for i, (src, poly) in totals.items():
+        if len(poly) <= 2:
+            continue
+        q, d = antidifference(poly)
+        result = shifted_sum(q, graph.values[src].bounds)
+        rows.append(f'%{i}: sum({display(poly, "x")}) = ({display(result, "input")}) / {d}'
+                    f' if %{src} is nonempty else 0')
+    return rows
+
+
 def lower_range(graph, mode):
-    """Track each array as (source range, scale, offset), including shared uses."""
     closed = graph.strategy(mode) == 'closed-form'
     live = graph.live()
-    arrays = {}
-    expressions = {}
-    totals = {}
+    arrays, totals = analyze(graph)
     lines = ['def main(data):']
+    cached = {}
+
+    def term(idx):
+        if not closed or idx not in totals:
+            return f'v{idx}'
+        src, poly = totals[idx]
+        if (src, poly) in cached:
+            return cached[src, poly]
+        if len(poly) <= 2:
+            # Preserve the compact arithmetic-series path for affine maps.
+            key = (src, X)
+            if key not in cached:
+                lines.append(f'    s{src} = n{src} * (lo{src} + hi{src} - 1) // 2')
+                cached[key] = f's{src}'
+            a = poly[1] if len(poly) == 2 else 0
+            b = poly[0]
+            if not a:
+                return f'({b} * n{src})'
+            if not b:
+                return f's{src}' if a == 1 else f'({a} * s{src})'
+            return f'({a} * s{src} + {b} * n{src})'
+        q, d = antidifference(poly)
+        numerator = shifted_sum(q, graph.values[src].bounds)
+        expr = horner(numerator, 'data')
+        lines.append(f'    v{idx} = {expr} // {d} if n{src} else 0')
+        cached[src, poly] = f'v{idx}'
+        return f'v{idx}'
+
     for i, node in enumerate(graph.values):
         if i == 0 or i not in live:
             continue
@@ -46,52 +118,24 @@ def lower_range(graph, mode):
             lo, hi = (b.render('data') for b in node.bounds)
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
             if closed:
-                lines.extend([f'    n{i} = max(0, hi{i} - lo{i})',
-                              f'    s{i} = n{i} * (lo{i} + hi{i} - 1) // 2'])
-            arrays[i] = (i, 1, 0)
-            if not closed:
-                expressions[i] = 'x'
-        elif node.kind == 'map':
-            src, a, b = arrays[node.inputs[0]]
-            op, k = node.stage.op, node.stage.value
-            if not closed:
-                node.stage.infer('int')
-                expressions[i] = f'({expressions[node.inputs[0]]} {op} {k})'
-            if op == '*':
-                a, b = a*k, b*k
-            else:
-                b += k if op == '+' else -k
-            arrays[i] = (src, a, b)
-        elif node.kind == 'sum':
-            src, a, b = arrays[node.inputs[0]]
-            if closed:
-                totals[i] = (src, a, b)
-            else:
-                expr = expressions[node.inputs[0]]
-                lines.append(f'    v{i} = sum({expr} for x in range(lo{src}, hi{src}))')
-        elif node.kind in ('+', '-', '*'):
+                lines.append(f'    n{i} = max(0, hi{i} - lo{i})')
+        elif node.kind == 'sum' and not closed:
+            # Keep the original arithmetic and stage order for comparison.
+            cursor = node.inputs[0]
+            src = arrays[cursor][0]
+            steps = []
+            while cursor != src:
+                step = graph.values[cursor]
+                steps.append('        x = ' + step.stage.polynomial.text)
+                cursor = step.inputs[0]
+            lines.extend([f'    v{i} = 0', f'    for x in range(lo{src}, hi{src}):'])
+            lines.extend(reversed(steps))
+            lines.append(f'        v{i} += x')
+        elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
-            if closed and node.kind != '*' and left in totals and right in totals:
-                src, a, b = totals[left]
-                other, c, d = totals[right]
-                if src == other:
-                    sign = 1 if node.kind == '+' else -1
-                    totals[i] = (src, a + sign*c, b + sign*d)
-                    continue
-            lines.append(f'    v{i} = {term(left, totals)} {node.kind} {term(right, totals)}')
-        else:
-            raise ValueError('operation cannot be reduced to an arithmetic series')
-    lines.append(f'    return {term(graph.result, totals)}')
+            lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')
+    lines.append(f'    return {term(graph.result)}')
     return '\n'.join(lines)
-
-
-def term(idx, totals):
-    if idx not in totals:
-        return f'v{idx}'
-    src, a, b = totals[idx]
-    if not b:
-        return f's{src}' if a == 1 else f'({a} * s{src})'
-    return f'({a} * s{src} + {b} * n{src})'
 
 
 def benchmark(graph, compile_fn):

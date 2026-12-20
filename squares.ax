@@ -1,0 +1,3 @@
+fn squares(n: i32) -> int {
+    range(1, n + 1).map(x => x * x).sum()
+}

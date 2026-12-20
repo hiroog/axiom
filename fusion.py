@@ -1,5 +1,6 @@
 """Lower verified reductions to Python without reordering observable effects."""
 
+from aggregate import affine_sum
 from bounds import analyze_bounds, constant_sum
 from conditions import render
 from frontend import Graph
@@ -13,9 +14,12 @@ def lower(plan, mode):
     lines = ['def main(data):']
     if not staged:
         plan = pushdown(plan)
-        count = constant_sum(plan, analyze_bounds(plan))
+        proof = analyze_bounds(plan)
+        count = constant_sum(plan, proof)
         if count is not None:
             return lines[0] + '\n    return ' + count.expression(python=True)
+        if affine := affine_sum(plan, proof):
+            return lines[0] + '\n' + affine.python()
         lines.extend(['    total = 0', '    for x in data:'])
     for stage in plan.stages:
         kind, op, value = stage.kind, stage.op, stage.value

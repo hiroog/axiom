@@ -27,7 +27,7 @@ class PushdownTests(unittest.TestCase):
         p = reduction('.map(x=>x*2).filter(x=>x<100)')
         self.assertEqual(pushdown(p), reduction('.filter(x=>x<50).map(x=>x*2)'))
         code = lower(p, 'auto')
-        self.assertLess(code.index('x < 50'), code.index('x * 2'))
+        self.assertLess(code.index('x < 50'), code.index('total * 2'))
         self.assertLess(kernel(p).index('x < (50LL)'), kernel(p).index('x * (2LL)'))
 
     def test_interleaved(self):

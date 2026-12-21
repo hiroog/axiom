@@ -101,3 +101,64 @@ class IncrementalTests(unittest.TestCase):
         self.assertFalse(bad['ok'] or error['ok'])
         self.assertFalse(last['emitted'])
         self.assertEqual(last['code'], cold(BASE))
+
+
+class LineCacheTests(unittest.TestCase):
+    def test_edit_reuses_only_previous_success(self):
+        from lexer import compiler_line
+        session = Session()
+        src = 'fn f(x:int){x+1}\nfn main(x:int){f(x)}\n'
+        first = session.compile(src)
+        self.assertEqual((first.lexed_lines, first.reused_lines), (2, 0))
+        with self.assertRaises(ValueError):
+            session.compile(src.replace('+1', '+1000').replace('f(x)', 'bad(x)'))
+        edited = src.replace('+1', '+1000')
+        with patch('incremental.compiler_line', wraps=compiler_line) as scan:
+            report = session.compile(edited)
+            self.assertEqual(scan.call_count, 1)
+        self.assertEqual((report.lexed_lines, report.reused_lines), (1, 1))
+        self.assertEqual(report.code, cold(edited))
+        self.assertEqual(session.compile(edited).reused_lines, 2)
+
+    def test_reorder_duplicates_and_offsets(self):
+        from incremental import LineCache
+        from lexer import compiler_tokens
+        previous = LineCache()
+        for text in ["ab\r\ncd\ncd\r'🙂'", "cd\rcd\r\nab\n'🙂'",
+                     "\n\ncd\nab\ncd\n'🙂'\n", "a\vb\fc\t'\u2028'\r\n'\v'\n'\f'",
+                     "a\vb\fc\t'\u2028'\n'\v'\r'\f'", "n<\n=1", "n<=1", "n<\n=1"]:
+            lines = LineCache()
+            self.assertEqual(list(lines.scan(text, previous)), list(compiler_tokens(text)))
+            previous = lines
+
+    def test_change_line_endings(self):
+        session = Session()
+        source = "fn f(n:int){\n let x=n+1\n x*2\n}"
+        session.compile(source)
+        for separator in ('\r\n', '\r', '\n'):
+            changed = source.replace('\n', separator)
+            result = session.compile(changed)
+            self.assertEqual((result.lexed_lines, result.reused_lines), (0, 4))
+            self.assertEqual(result.code, cold(changed))
+
+    def test_first_diagnostic_and_positions(self):
+        session = Session()
+        valid = 'fn f(n:int){\r\nn+1\n}'
+        session.compile(valid)
+        for text in ['bad header @', 'fn f(n:int){\r\n n+\n@}', '\n\n'+valid+' @',
+                     valid.replace('n:int', 'z:int'), valid.replace('n+1', "'ab'"),
+                     'fn f(n:int){\n if n==\'x\n\' {1} else {2}}']:
+            with self.assertRaises(ValueError) as expected:
+                cold(text)
+            with self.assertRaises(ValueError) as actual:
+                session.compile(text)
+            self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertEqual(session.compile(valid).reused_lines, 3)
+
+    def test_stream_metrics(self):
+        src = 'fn f(n:int){\nn+1\n}'
+        out = subprocess.check_output([sys.executable, ROOT/'incremental.py'], text=True,
+                                      input=''.join(json.dumps({'source': s})+'\n'
+                                                    for s in (src, src.replace('1', '2'))))
+        second = json.loads(out.splitlines()[1])
+        self.assertEqual((second['lexed_lines'], second['reused_lines']), (1, 2))

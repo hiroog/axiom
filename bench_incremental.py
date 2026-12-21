@@ -30,13 +30,15 @@ def measure(versions, repeats=31):
                 full.append(perf_counter_ns()-start)
         if code != result.code:
             raise ValueError('incremental output differs from full build')
-    return median(full)/1e6, median(delta)/1e6, len(result.rebuilt), len(result.reused)
+    return (median(full)/1e6, median(delta)/1e6, len(result.rebuilt), len(result.reused),
+            result.lexed_lines, result.reused_lines)
 
 
 if __name__ == '__main__':
     base = source(None)
-    print('change,full_ms,incremental_ms,rebuilt,reused')
+    print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines')
     for name, text in [('unchanged', base), ('one helper', source(5)),
+                       ('longer line', base.replace('n*6+0', 'n*6+1000')),
                        ('main', base.replace('f0(x)', 'f0(x+1)')),
                        ('all', base.replace('n*', 'n+').replace('f0(x)', 'f0(x+1)'))]:
         print(name, *measure([text, base]), sep=',')

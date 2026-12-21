@@ -119,3 +119,52 @@ class FunctionTests(unittest.TestCase):
                                           '--stream'], cwd=ROOT, text=True,
                                          input='[-2,3,4]\n[]\n')
         self.assertEqual(result, '21\n0\n')
+
+
+class InlineReuseTests(unittest.TestCase):
+    def test_repeated_pure_call_and_argument_order(self):
+        src = '''fn sub(a:int,b:int){a-b}
+        fn main(x:int,y:int){
+            let alias=x
+            sub(x,y)+sub(alias,y)+sub(y,x)
+        }'''
+        graph = parse_ir(src)
+        self.assertEqual(graph, parse_ir(src, bootstrap=True))
+        self.assertEqual(sum(n.kind == '-' for n in graph.values), 2)
+        self.assertEqual(compile_fn(graph, 'auto')([8, 3]), 5)
+
+    def test_caller_local_ids(self):
+        src = '''fn sub(x:int){x-1}
+        fn one(x:int){sub(x)+sub(x)}
+        fn two(x:int){sub(x)+sub(x)+1}
+        fn main(a:int,b:int){one(a)+two(b)}'''
+        self.assertEqual(compile_fn(parse(src), 'auto')([7, 10]), 31)
+
+    def test_cached_result_at_index_zero(self):
+        src = 'fn identity(x:int){x} fn main(n:int){identity(n)+identity(n)}'
+        self.assertEqual(compile_fn(parse(src), 'auto')(13), 26)
+
+    def test_nested_effect_is_never_skipped(self):
+        src = '''fn log(a:[i32]) !io {a.trace().sum()}
+        fn wrapped(a:[i32]) !io {let unused=log(a); a.sum()}
+        fn main(a:[i32]) !io {wrapped(a)+wrapped(a)}'''
+        graph = parse_ir(src)
+        self.assertEqual(sum(n.kind == 'trace' for n in graph.values), 2)
+        output = io.StringIO()
+        with redirect_stderr(output):
+            self.assertEqual(compile_fn(graph.optimize(), 'auto')([2, 5]), 14)
+        self.assertEqual(output.getvalue(), '2\n5\n2\n5\n')
+
+    def test_reuse_preserves_expansion_budget(self):
+        # 510 operations to build f, 256 distinct nodes per expansion.
+        prefix = 'fn f(x:int){x' + '+1'*255 + '} fn main(x:int){'
+        def source(n):
+            return prefix + '+'.join(['f(x)']*n) + '}'
+        parse_ir(source(252))
+        with self.assertRaisesRegex(ValueError, 'expansion exceeds'):
+            parse_ir(source(253))
+
+    def test_bad_second_call_still_checked(self):
+        src = 'fn id(x:int){x} fn main(a:[i32]){id(a.sum())+id(a)}'
+        with self.assertRaisesRegex(ValueError, 'id expects int'):
+            parse_ir(src)

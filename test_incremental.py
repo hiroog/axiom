@@ -128,7 +128,9 @@ class LineCacheTests(unittest.TestCase):
                      "\n\ncd\nab\ncd\n'🙂'\n", "a\vb\fc\t'\u2028'\r\n'\v'\n'\f'",
                      "a\vb\fc\t'\u2028'\n'\v'\r'\f'", "n<\n=1", "n<=1", "n<\n=1"]:
             lines = LineCache()
-            self.assertEqual(list(lines.scan(text, previous)), list(compiler_tokens(text)))
+            actual = [(t.kind, t.text, t.start, t.end, t.line, t.column)
+                      for t in lines.scan(text, previous)]
+            self.assertEqual(actual, list(compiler_tokens(text)))
             previous = lines
 
     def test_change_line_endings(self):
@@ -162,3 +164,66 @@ class LineCacheTests(unittest.TestCase):
                                                     for s in (src, src.replace('1', '2'))))
         second = json.loads(out.splitlines()[1])
         self.assertEqual((second['lexed_lines'], second['reused_lines']), (1, 2))
+
+
+class RelativePositionTests(unittest.TestCase):
+    def test_longer_prefix_keeps_identical_tokens(self):
+        from incremental import LineCache
+        from lexer import compiler_tokens
+        initial = LineCache()
+        row = "if n < '🙂' { n } else { 0 }"
+        first = list(initial.scan(row, LineCache()))
+        edited = "new_prefix\r\n\n" + row
+        updated = LineCache()
+        second = list(updated.scan(edited, initial))[1:]
+        self.assertEqual(len(first), len(second))
+        self.assertTrue(all(a is b for a, b in zip(first, second)))
+        self.assertEqual(len({id(t.origin) for t in second}), 1)
+        for t, ref in zip(second, list(compiler_tokens(edited))[1:], strict=True):
+            self.assertEqual((t.start, t.end, t.line, t.column), ref[2:])
+            self.assertEqual(edited[t.start:t.end], t.text)
+
+    def test_duplicate_lines_have_separate_positions(self):
+        from incremental import LineCache
+        previous = LineCache()
+        list(previous.scan('abc', LineCache()))
+        # The third edit also reuses the blank line from the second.
+        for source, hits in [('abc\nabc\nabc', 3), ('abc\r\n\nabc', 2),
+                             ('\rabc\nabc\rabc\nabc', 5)]:
+            current = LineCache()
+            tokens = list(current.scan(source, previous))
+            self.assertEqual(len({id(t.origin) for t in tokens}), len(tokens))
+            self.assertEqual([t.start for t in tokens],
+                             [i for i in range(len(source)) if source.startswith('abc', i)])
+            self.assertEqual(current.hits, hits)
+            previous = current
+
+    def test_rollback_after_error_and_emit_failure(self):
+        session = Session()
+        src = 'fn f(x:int){x+1}\nfn main(x:int){f(x)}'
+        session.compile(src)
+        row = session._lines.by_text['fn main(x:int){f(x)}'][0]
+        token = row[1][0]
+        before = token.line, token.start, token.end
+        with self.assertRaises(ValueError):
+            session.compile('\r\n' + src + '\n@')
+        self.assertEqual((token.line, token.start, token.end), before)
+        with patch('incremental.emit', side_effect=ValueError('test')):
+            with self.assertRaisesRegex(ValueError, 'test'):
+                session.compile(src.replace('+1', '+1000'))
+        self.assertEqual((token.line, token.start, token.end), before)
+        self.assertFalse(session.compile(src).emitted)
+        self.assertEqual(session.compile('\n'+src).code, cold(src))
+        self.assertEqual(token.line, 3)
+
+    def test_shifted_pipeline_and_diagnostic(self):
+        session = Session()
+        session.compile(BASE)
+        edited = '\r\n\n' + BASE.replace('> 0', '> -1000000')
+        self.assertEqual(session.compile(edited).code, cold(edited))
+        bad = edited.replace('fn main(data:', 'fn main(other:')
+        with self.assertRaises(ValueError) as expected:
+            cold(bad)
+        with self.assertRaises(ValueError) as actual:
+            session.compile(bad)
+        self.assertEqual(str(actual.exception), str(expected.exception))

@@ -13,6 +13,13 @@ def source(change, size=64):
     return '\n'.join(functions + ['fn main(x:int){' + body + '}'])
 
 
+def long_suffix(size=2000):
+    # The unchanged helper is still parsed and type-checked by full builds.
+    body = '\n'.join(f'let v{i}=x+{i}' for i in range(size))
+    suffix = f'\nfn helper(x:int){{\n{body}\nx\n}}'
+    return ['fn main(x:int){x+1}' + suffix, 'fn main(x:int){x+10}' + suffix]
+
+
 def measure(versions, repeats=31):
     session = Session()
     session.compile(versions[-1])
@@ -42,3 +49,4 @@ if __name__ == '__main__':
                        ('main', base.replace('f0(x)', 'f0(x+1)')),
                        ('all', base.replace('n*', 'n+').replace('f0(x)', 'f0(x+1)'))]:
         print(name, *measure([text, base]), sep=',')
+    print('long suffix', *measure(long_suffix(), repeats=9), sep=',')

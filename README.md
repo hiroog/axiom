@@ -1,4 +1,4 @@
-# Axiom 0.40 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.41 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -9,6 +9,8 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
 ## Axiom でコンパイラの一部を作る
+
+v0.41 では [コンパイラ自身のビルドで学習する実験](docs/bootstrap.md#端点計算を実際のビルドで学習する) を追加しました。`python self_tune.py` で、端点計算を学習・再コンパイルし、生成物とコンパイル時間を比較できます。Linux の cc と GMP が必要です。既定のコンパイラは変更しません。
 
 v0.35 では [変数間の値域伝播](docs/conditions.md#値域の伝播) に対応しました。`python axiom.py check value_ranges.ax --ir` で、[サンプル](value_ranges.ax) の最後の比較が消える理由を確認できます。
 

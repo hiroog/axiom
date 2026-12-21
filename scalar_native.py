@@ -1,0 +1,128 @@
+"""Lower exact scalar IR to C. GMP is needed only for this backend."""
+from pathlib import Path
+
+from _interval_fit import main as interval_fit
+from conditions import FLIP, UNKNOWN, scalar_analysis
+
+ARITH = {'+': 'add', '-': 'sub', '*': 'mul'}
+
+
+def width(domain):
+    lo, hi, _ = domain
+    if isinstance(lo, int) and isinstance(hi, int):
+        for bits in (32, 64):
+            limit = 1 << (bits - 1)
+            if interval_fit((lo, hi, -limit, limit - 1)) == 0:
+                return bits
+    return None
+
+
+def emit_scalar(graph, mode, parallel):
+    if mode != 'auto' or parallel:
+        raise ValueError('native scalar functions require auto mode without --parallel')
+    trees, domains = scalar_analysis(graph)
+    live = graph.live()
+    lines = []
+    widths = {}
+    cleanup = []
+
+    def put(code, depth=1):
+        lines.append('    ' * depth + code)
+
+    def operand(i):
+        return f'v{i}', widths[i]
+
+    def compare(a, op, b):
+        x, wx = a
+        y, wy = b
+        if wx and wy:
+            return f'{x} {op} {y}'
+        if wx:
+            return compare(b, FLIP[op], a)
+        cmp = 'mpz_cmp_si' if wy else 'mpz_cmp'
+        return f'{cmp}({x}, {y}) {op} 0'
+
+    def assign(src, depth):
+        x, bits = src
+        if size:
+            # A selected branch result fits the join even if its source
+            # has a wider range outside this branch.
+            value = x if bits else f'mpz_get_si({x})'
+            put(f'{dest} = (int{size}_t)({value});', depth)
+        else:
+            setter = 'mpz_set_si' if bits else 'mpz_set'
+            put(f'{setter}({dest}, {x});', depth)
+
+    def arithmetic(a, op, b, depth):
+        x, wx = a
+        y, wy = b
+        if size and wx and wy:
+            # Widen BEFORE operating. A narrow result alone proves nothing
+            # about either operand (for example, a huge value times zero).
+            cast = f'(int{max(size, wx, wy)}_t)'
+            assign((f'{cast}({x}) {op} {cast}({y})', size), depth)
+            return
+        args = []
+        for (value, bits), tmp in zip((a, b), ('left', 'right')):
+            if bits:
+                put(f'mpz_set_si({tmp}, {value});', depth)
+            args.append(tmp if bits else value)
+        target = 'left' if size else dest
+        put(f'mpz_{ARITH[op]}({target}, {args[0]}, {args[1]});', depth)
+        if size:
+            assign((target, None), depth)
+
+    def atom(t):
+        return operand(node.inputs[t[1]]) if t[0] == 'ref' else (f'({t[1]}L)', 32)
+
+    def emit_tree(t, depth):
+        if t[0] == 'if':
+            _, slot, op, k, yes, no = t
+            rhs = atom(k) if isinstance(k, tuple) else (f'({k}L)', 32)
+            test = compare(operand(node.inputs[slot]), op, rhs)
+            put(f'if ({test}) {{', depth)
+            emit_tree(yes, depth + 1)
+            put('} else {', depth)
+            emit_tree(no, depth + 1)
+            put('}', depth)
+        elif t[0] in ARITH:
+            arithmetic(atom(t[1]), t[0], atom(t[2]), depth)
+        else:
+            assign(atom(t), depth)
+
+    for i, node in enumerate(graph.values):
+        if i not in live:
+            continue
+        dest = f'v{i}'
+        size = widths[i] = width(domains.get(i, UNKNOWN))
+        if i < graph.arity and not size:
+            put(f'mpz_srcptr {dest} = input[{i}];')
+            continue
+        if size:
+            put(f'int{size}_t {dest};')
+        else:
+            put(f'mpz_t {dest};')
+            put(f'mpz_init({dest});')
+            cleanup.append(dest)
+        if i < graph.arity:
+            assign((f'input[{i}]', None), 1)
+        elif node.kind == 'literal':
+            assign((f'({node.integer}L)', 32), 1)
+        elif node.kind == 'if':
+            emit_tree(trees[i], 1)
+        elif node.kind in ARITH:
+            a, b = node.inputs
+            arithmetic(operand(a), node.kind, operand(b), 1)
+        else:
+            raise ValueError('native scalar target supports comparisons and +, -, * only')
+    result, bits = operand(graph.result)
+    if bits:
+        put(f'printf("%ld\\n", (long){result});')
+    else:
+        put(f'mpz_out_str(stdout, 10, {result});')
+        put("putchar('\\n');")
+    for name in cleanup:
+        put(f'mpz_clear({name});')
+    driver = Path(__file__).with_name('scalar_driver.c').read_text(encoding='utf-8')
+    return (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
+            + driver.replace('/* BODY */', '\n'.join(lines)))

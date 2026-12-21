@@ -1,10 +1,10 @@
-# Axiom 0.35 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.36 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
 [設計目標と、最適化を採用する前の3つの問い](VISION.md)
 
-Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには別途 cc が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
+Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
@@ -29,12 +29,21 @@ python bootstrap.py --check
 
 ## int は任意精度、表現はコンパイラが選ぶ
 
+v0.36 の [スカラー整数のネイティブ版](docs/scalar_native.md) は、値域の証明に応じて int32_t、int64_t、任意精度の GMP を使い分けます。
+
+```sh
+python axiom.py build value_ranges.ax --target native -o score
+echo '[98,99]' | ./score
+```
+
+結果は197です。入力は任意精度で受け取り、条件で範囲が絞れた後の乗算と加算は32ビットで実行します。
+
 ```sh
 echo 1000000000000000000000000000000 | python axiom.py run exact.ax
 python axiom.py check exact.ax --ir
 ```
 
-[連続する二乗の差](exact.ax) を関数と let に分けて書いても、auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
+[連続する二乗の差](exact.ax) を関数と let に分けて書いても、Python 版 auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
 
 ## 配列の合計がどこまで簡単になるか
 
@@ -197,7 +206,7 @@ python axiom.py build positive.ax --target native -o positive
 echo '[-2,0,3,4]' | ./positive
 ```
 
-結果は `14`。実行時にPythonは不要です。`--target c` ならCソースを標準出力に書き出します。対象は副作用のない集約式に限ります。生成された実行ファイルは、途中の値や合計が符号付き64ビットを超えたときに、その入力を多倍長で再計算します。
+結果は `14`。実行時にPythonは不要です。`--target c` ならCソースを標準出力に書き出します。この配列版は副作用のない集約式を対象とし、途中の値や合計が符号付き64ビットを超えたときに、その入力を多倍長で再計算します。
 
 [ビルド方法・最適化の条件・実測結果](docs/native.md)
 

@@ -67,9 +67,9 @@ def compiler_tokens(source):
     return _scan(source, _CompactToken, False, False, False)
 
 
-def compiler_line(source, offset, end, line):
+def compiler_line(source, offset, end, line, *, make_token=_CompactToken):
     """Scan one complete physical line, preserving absolute token spans."""
-    return _scan(source, _CompactToken, False, False, False, offset, end, line)
+    return _scan(source, make_token, False, False, False, offset, end, line)
 
 
 def _scan(source, make_token, braces_only, headers_only, seed, offset=0, end=None, line=1):

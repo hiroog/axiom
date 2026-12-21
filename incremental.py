@@ -36,36 +36,72 @@ def line_spans(source):
         yield start, len(source)
 
 
+@dataclass(slots=True)
+class Origin:
+    offset: int
+    number: int
+
+    def token(self, kind, text, start, end, line, column):
+        return RelativeToken(kind, text, column, self)
+
+
+@dataclass(slots=True)
+class RelativeToken:
+    kind: str
+    text: str
+    column: int
+    origin: Origin
+
+    @property
+    def start(self):
+        return self.origin.offset + self.column - 1
+
+    @property
+    def end(self):
+        return self.start + len(self.text)
+
+    @property
+    def line(self):
+        return self.origin.number
+
+
 class LineCache:
     def __init__(self):
-        self.lines = []
-        self.by_text = {}
-        self.hits = 0
+        self.count = self.hits = 0
+        self.by_text = defaultdict(list)
+        self.moves = []
+
+    def rollback(self):
+        for origin, offset, number in self.moves:
+            origin.offset, origin.number = offset, number
+        self.moves.clear()
 
     def scan(self, source, previous):
         for number, (start, end) in enumerate(line_spans(source), 1):
             text = source[start:end]
-            old = previous.lines[number-1] if number <= len(previous.lines) else None
-            if old is None or old[0] != text:
-                old = previous.by_text.get(text)
-            if old is None:
+            rows = self.by_text[text]
+            old = previous.by_text.get(text)
+            if not old:
+                origin = Origin(start, number)
                 tokens = []
-                # Keep diagnostics lazy: an earlier syntax error must win
-                # over an invalid character later on the same line.
-                for token in compiler_line(source, start, end, number):
+                # Keep diagnostics lazy: a syntax error can precede a bad token.
+                for token in compiler_line(source, start, end, number, make_token=origin.token):
                     tokens.append(token)
                     yield token
             else:
                 self.hits += 1
-                _, offset, line, tokens = old
-                if start != offset or number != line:
-                    shift = start - offset
-                    tokens = [type(t)(t.kind, t.text, t.start + shift, t.end + shift,
-                                      number, t.column) for t in tokens]
+                # Each occurrence owns a separate origin, even for identical lines.
+                if len(rows) < len(old):
+                    origin, tokens = old[len(rows)]
+                    if origin.offset != start or origin.number != number:
+                        self.moves.append((origin, origin.offset, origin.number))
+                        origin.offset, origin.number = start, number
+                else:
+                    origin = Origin(start, number)
+                    tokens = [RelativeToken(t.kind, t.text, t.column, origin) for t in old[0][1]]
                 yield from tokens
-            row = text, start, number, tokens
-            self.lines.append(row)
-            self.by_text[text] = row
+            rows.append((origin, tokens))
+            self.count += 1
 
 
 def keys(source, functions):
@@ -102,8 +138,15 @@ class Session:
 
     def compile(self, source):
         if source == self._source and self._code is not None:
-            return Build(self._code, (), tuple(self._keys), (), False, 0, len(self._lines.lines))
+            return Build(self._code, (), tuple(self._keys), (), False, 0, self._lines.count)
         lines = LineCache()
+        try:
+            return self._compile(source, lines)
+        finally:
+            if self._lines is not lines:
+                lines.rollback()
+
+    def _compile(self, source, lines):
         bodies = {}
         functions = signatures(source, bodies=bodies, tokens=lines.scan(source, self._lines))
         declarations = functions, bodies, symbols(False)
@@ -123,8 +166,9 @@ class Session:
         result = Build(code, tuple(n for n in current if n not in reuse),
                        tuple(n for n in current if n in reuse),
                        tuple(n for n in self._keys if n not in current), emitted,
-                       len(lines.lines) - lines.hits, lines.hits)
+                       lines.count - lines.hits, lines.hits)
         # Commit only after every body (including unused helpers) and emission succeeded.
+        lines.moves.clear()
         self._lines = lines
         self._keys, self._records = current, records
         self._source, self._entry, self._code = source, entry, code

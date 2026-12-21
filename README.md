@@ -1,4 +1,4 @@
-# Axiom 0.45 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.46 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## 編集しながら差分コンパイルする
+
+v0.46 の [差分コンパイル](docs/incremental.md) は、Python 版 auto で変更した関数とその呼び出し元を再解析します。`python incremental.py` を起動し、標準入力に1行ずつソースを送ると、再解析した関数名と再利用した関数名が返ります。
+
+```json
+{"source":"fn f(n:int){n+1} fn main(n:int){f(n)}","code":false}
+{"source":"fn f(n:int){n+1} fn main(n:int){f(n)+2}","code":false}
+```
 
 ## コンパイル時間を調べる
 

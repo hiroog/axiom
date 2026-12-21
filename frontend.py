@@ -258,7 +258,7 @@ def read_declarations(source, *, bootstrap=False):
     return functions, bodies, priority
 
 
-def build_ir(source, functions, bodies, priority, *, bootstrap=False):
+def build_ir(source, functions, bodies, priority, *, bootstrap=False, reuse=None, record=None):
     multi = len(functions) > 1
     entry = 'main' if multi else next(iter(functions))
     if entry not in functions:
@@ -268,12 +268,17 @@ def build_ir(source, functions, bodies, priority, *, bootstrap=False):
     graphs = {}
     active = []
     remaining = 65536
+    dependencies = {}
+    costs = {}
 
     def build(name, *, allow_io=True):
         if name not in functions:
             raise ValueError(f'undefined function: {name}')
         if not allow_io and functions[name].io:
             raise ValueError(f'call to {name} requires !io')
+        if record is not None and active:
+            # Record every edge, even when another caller built the helper.
+            dependencies[active[-1]].setdefault(name, None)
         if name in graphs:
             return graphs[name]
         if name in active:
@@ -281,14 +286,28 @@ def build_ir(source, functions, bodies, priority, *, bootstrap=False):
         if len(active) >= 64:
             raise ValueError('function nesting exceeds 64')
         active.append(name)
-        graph = parse_body(source, functions[name], bodies[name], name == entry,
-                           multi, build, charge, priority, bootstrap)
+        if record is not None:
+            dependencies[name] = {}
+            costs[name] = 0
+        if reuse is not None and name in reuse:
+            graph, children, cost = reuse[name]
+            # Preserve traversal order, the nesting limit and expansion budget.
+            for child in children:
+                build(child)
+            charge(cost)
+        else:
+            graph = parse_body(source, functions[name], bodies[name], name == entry,
+                               multi, build, charge, priority, bootstrap)
+        if record is not None:
+            record[name] = graph, tuple(dependencies[name]), costs[name]
         active.pop()
         graphs[name] = graph
         return graph
 
     def charge(amount=1):
         nonlocal remaining
+        if record is not None:
+            costs[active[-1]] += amount
         remaining -= amount
         if remaining < 0:
             raise ValueError('function expansion exceeds 65536 operations')

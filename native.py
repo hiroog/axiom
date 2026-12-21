@@ -271,10 +271,12 @@ def exact_replay(plan):
         '@STAGES@', indent(indent(indent('\n'.join(lines)))))
 
 
-def emit_c(plan, mode='auto', *, parallel=False):
+def emit_c(plan, mode='auto', *, parallel=False, use_profile=None):
     if isinstance(plan, Graph) and (plan.scalar or plan.unbounded):
         from scalar_native import emit_scalar
-        return emit_scalar(plan, mode, parallel)
+        return emit_scalar(plan, mode, parallel, use_profile=use_profile)
+    if use_profile is not None:
+        raise ValueError('--use-profile requires a native scalar function')
     plan = native_plan(plan)
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
     source = kernel(plan, mode, parallel=parallel)

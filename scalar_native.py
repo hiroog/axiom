@@ -18,7 +18,7 @@ def width(domain):
     return None
 
 
-def emit_scalar(graph, mode, parallel):
+def emit_scalar(graph, mode, parallel, *, use_profile=None):
     if mode not in ('auto', 'learn') or parallel:
         raise ValueError('native scalar functions require auto or learn mode without --parallel')
     trees, domains = scalar_analysis(graph)
@@ -26,9 +26,22 @@ def emit_scalar(graph, mode, parallel):
     exact, dynamic = _body(graph, trees, domains, live, fast=False)
     fast = _body(graph, trees, domains, live, fast=True)[0] if dynamic else ''
     driver = Path(__file__).with_name('scalar_driver.c').read_text(encoding='utf-8')
-    source = (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
-            f'#define TRY_I64 {int(dynamic)}\n#define ADAPTIVE {int(mode == "learn")}\n'
-            + driver.replace('/* BODY */', exact).replace('/* FAST */', fast))
+    driver = driver.replace('/* BODY */', exact).replace('/* FAST */', fast)
+
+    def render(learn, dispatch='run_path(input, 0);'):
+        return (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
+                f'#define TRY_I64 {int(dynamic)}\n#define ADAPTIVE {int(learn)}\n'
+                + driver.replace('/* DEFAULT_DISPATCH */', dispatch))
+
+    if use_profile is not None:
+        if mode != 'auto' or not dynamic:
+            raise ValueError('--use-profile requires auto mode with dynamic scalar arithmetic')
+        from scalar_feedback import read_choices, dispatch_code
+        # Reproduce the v0.39 trainer identity, before adding the profile I/O code.
+        key = hashlib.sha256(render(True).encode()).hexdigest()
+        return render(False, dispatch_code(*read_choices(use_profile, key)))
+
+    source = render(mode == 'learn')
     if dynamic and mode == 'learn':
         profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
         key = hashlib.sha256(source.encode()).hexdigest()

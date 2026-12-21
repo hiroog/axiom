@@ -93,3 +93,33 @@ class NativeScalar(unittest.TestCase):
             build_native(code, exe)
             digits = '-' + '8'*6000
             self.assertEqual(subprocess.check_output([exe], input=digits, text=True), digits+'\n')
+
+    def check_paths(self, body, inputs, stats, mode='auto'):
+        p = parse('fn f(n:int){' + body + '}')
+        ref = compile_fn(p, 'staged')
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'program'
+            build_native(emit_c(p, mode), exe)
+            out = subprocess.run([exe, '--stream', '--stats'], capture_output=True,
+                                 input=''.join(f'{x}\n' for x in inputs), text=True, check=True)
+        self.assertEqual(out.stdout.splitlines(), [str(ref(x)) for x in inputs])
+        self.assertEqual(out.stderr.strip(), stats)
+
+    def test_exact_replay_at_both_limits(self):
+        k = 2**63
+        self.check_paths('if n<0 {n-1} else {n+1}',
+                         [-k-1, -k, -k+1, k-2, k-1, k],
+                         'i64=2 wide=2 overflow=2 skipped=0')
+        self.check_paths('let x=n*n; x-x', [0, 3037000499, 3037000500, -k, k],
+                         'i64=2 wide=1 overflow=2 skipped=0')
+
+    def test_selected_branch_only(self):
+        self.check_paths('if n<0 {n*n} else {n}', [2**63-1, -2**63],
+                         'i64=1 wide=0 overflow=1 skipped=0')
+
+    def test_learning_and_recovery(self):
+        data = [2**62]*12 + [1]*4 + [2**100]*32 + [3]*16
+        self.check_paths('n*n', data, 'i64=20 wide=0 overflow=12 skipped=32', 'learn')
+        self.check_paths('n*n', data, 'i64=20 wide=32 overflow=12 skipped=0')
+        self.check_paths('n*n', [2**62]*11 + [1]*21,
+                         'i64=21 wide=0 overflow=11 skipped=0', 'learn')

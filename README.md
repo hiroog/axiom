@@ -1,4 +1,4 @@
-# Axiom 0.42 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.43 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,15 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+
+## コンパイル時間を調べる
+
+v0.43 では Python 版 auto の [工程別の計測](docs/compiler_profile.md) ができます。各ファイルと全体について最も時間のかかった工程を表示します。共通の入出力処理は1プロセスで一度だけ読み込んで再利用します。
+
+```sh
+python profile_compiler.py search_budget.ax count_policy.ax endpoint.ax
+python profile_compiler.py --json --repeat 15 *.ax
+```
 
 ## Axiom でコンパイラの一部を作る
 

@@ -272,6 +272,9 @@ def exact_replay(plan):
 
 
 def emit_c(plan, mode='auto', *, parallel=False):
+    if isinstance(plan, Graph) and (plan.scalar or plan.unbounded):
+        from scalar_native import emit_scalar
+        return emit_scalar(plan, mode, parallel)
     plan = native_plan(plan)
     driver = Path(__file__).with_name('driver.c').read_text(encoding='utf-8')
     source = kernel(plan, mode, parallel=parallel)
@@ -299,7 +302,8 @@ def build_native(code, output, *, parallel=False):
     with TemporaryDirectory(dir=target.parent) as directory:
         binary = Path(directory) / 'program'
         flags = ['-fopenmp'] if parallel else []
-        result = subprocess.run(['cc', '-std=c11', '-O3', *flags, '-x', 'c', '-', '-o', str(binary)],
+        libs = ['-lgmp'] if code.startswith('#define AX_GMP 1\n') else []
+        result = subprocess.run(['cc', '-std=c11', '-O3', *flags, '-x', 'c', '-', *libs, '-o', str(binary)],
                                 input=code, text=True, env=dict(os.environ, TMPDIR=directory))
         if result.returncode:
             raise ValueError('C compilation failed')

@@ -236,6 +236,10 @@ def seed_signatures(source):
 
 def parse_ir(source, *, bootstrap=False):
     """Collect signatures first, then type-check each body in its own scope."""
+    return build_ir(source, *read_declarations(source, bootstrap=bootstrap), bootstrap=bootstrap)
+
+
+def read_declarations(source, *, bootstrap=False):
     from lexer import symbols, tokenize
     priority = symbols(bootstrap)
     bodies = {}
@@ -251,6 +255,10 @@ def parse_ir(source, *, bootstrap=False):
                     bodies[name].append(token)
     else:
         functions = signatures(source, bodies=bodies)
+    return functions, bodies, priority
+
+
+def build_ir(source, functions, bodies, priority, *, bootstrap=False):
     multi = len(functions) > 1
     entry = 'main' if multi else next(iter(functions))
     if entry not in functions:

@@ -287,9 +287,9 @@ def build_ir(source, functions, bodies, priority, *, bootstrap=False):
         graphs[name] = graph
         return graph
 
-    def charge():
+    def charge(amount=1):
         nonlocal remaining
-        remaining -= 1
+        remaining -= amount
         if remaining < 0:
             raise ValueError('function expansion exceeds 65536 operations')
 
@@ -318,21 +318,31 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         return names[name]
 
     shared = {}
+    calls = {}
 
     def append(node):
         if multi:
             charge()
         # Equal pure operations on identical IR inputs can share a result.
         # Each trace must still run at its original point in call order.
+        index = len(nodes)
         if node.kind != 'trace':
-            if node in shared:
-                return shared[node]
-            shared[node] = len(nodes)
+            existing = shared.setdefault(node, index)
+            if existing != index:
+                return existing
         nodes.append(node)
-        return len(nodes) - 1
+        return index
 
     def inline(callee, args):
         charge()
+        # IDs are immutable and local to this caller. Arguments (including
+        # their effects) have already been parsed before looking up the call.
+        key = callee, tuple(args)
+        hit = calls.get(key)
+        if hit is not None:
+            result, cost = hit
+            charge(cost)
+            return result
         graph = build(callee, allow_io=header.io)
         expected = graph.values[0].dtype
         if len(args) != graph.arity:
@@ -345,10 +355,20 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             raise ValueError('range arrays cannot be passed to array helpers')
         # Use value IDs, never substitute identifiers in source text.
         ids = list(args)
+        pure = True
         for node in graph.values[graph.arity:]:
-            inputs = tuple(ids[i] for i in node.inputs)
-            ids.append(append(replace(node, inputs=inputs)))
-        return ids[graph.result]
+            if node.kind == 'trace':
+                pure = False
+            if node.inputs:
+                inputs = tuple(ids[i] for i in node.inputs)
+                if inputs != node.inputs:
+                    node = replace(node, inputs=inputs)
+            ids.append(append(node))
+        result = ids[graph.result]
+        if pure:
+            # A hit must consume the same expansion budget as a full replay.
+            calls[key] = result, len(graph.values) - graph.arity
+        return result
 
     stage_number = 0
 
@@ -367,6 +387,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 stage = Stage('map', polynomial=poly)
                 current = append(Value('map', '[int]', (current,), stage))
                 continue
+            simple = None if text else STAGE.match(source, pos)
             if text and (match := CLASSIFY.match(source, pos)):
                 helper = build(match[1], allow_io=False)
                 result = helper.values[helper.result]
@@ -381,7 +402,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 if binding or match.end() != end:
                     raise ValueError('histogram must be the final operation')
                 current = append(Value('histogram', '[int]', (current,), count=int(size)))
-            elif not text and not STAGE.match(source, pos) and (match := MAP.match(source, pos)):
+            elif not text and not simple and (match := MAP.match(source, pos)):
                 # Normalize an affine lambda into existing typed map stages.
                 expr, pos = parse_map(source, match, priority)
                 if len(expr.coeffs) > 2:
@@ -412,7 +433,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                     stage = Stage('trace')
                 elif text and (match := CHAR_FILTER.match(source, pos)):
                     stage = Stage('filter', match[2], literal(match[3]))
-                elif match := STAGE.match(source, pos):
+                elif match := (STAGE.match(source, pos) if text else simple):
                     kind, _, op, digits = match.groups()
                     if len(digits.lstrip('-')) > 10:
                         raise ValueError('expected an i32 literal (up to 10 digits)')
@@ -430,21 +451,22 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             pos = match.end()
         return current, pos
 
+    token_count = len(tokens)
     # Keep token locations until type checking has resolved each operand.
     index = 0
 
     def peek(offset=0):
-        return tokens[index+offset].text if index+offset < len(tokens) else ''
+        return tokens[index+offset].text if index+offset < token_count else ''
 
     def fail(message, token=None):
-        if token is None and index < len(tokens):
+        if token is None and index < token_count:
             token = tokens[index]
         line, col = (token.line, token.column) if token else position(source, end)
         raise ValueError(f'{line}:{col}: {message}')
 
     def take(expected=None):
         nonlocal index
-        if index == len(tokens) or (expected and peek() != expected):
+        if index == token_count or (expected and peek() != expected):
             fail(f'expected {expected!r}' if expected else 'expected an expression')
         index += 1
         return tokens[index-1]
@@ -452,9 +474,9 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     def skip_to(offset):
         nonlocal index
         # The specialized range, conditional and stage parsers return offsets.
-        while index < len(tokens) and tokens[index].start < offset:
+        while index < token_count and tokens[index].start < offset:
             index += 1
-        if (tokens[index].start if index < len(tokens) else end) != offset:
+        if (tokens[index].start if index < token_count else end) != offset:
             fail('invalid expression boundary')
 
     def primary(depth):
@@ -467,7 +489,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         elif t.kind == 'integer' or t.text == '-':
             digits = t.text
             if t.text == '-':
-                if index >= len(tokens) or tokens[index].kind != 'integer':
+                if index >= token_count or tokens[index].kind != 'integer':
                     fail('expected digits after minus')
                 digits += take().text
             try:
@@ -502,7 +524,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             else:
                 if t.text not in names:
                     fail(f'undefined name: {t.text}', t)
-                value = resolve(t.text)
+                value = names[t.text]
         else:
             fail('expected an expression', t)
         if peek() == '.':
@@ -515,7 +537,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         while priority.get(peek(), 0) >= minimum:
             op = take()
             right = expression(priority[op.text]+1, depth)
-            if any(nodes[i].dtype not in ('int', 'i32') for i in (left, right)):
+            if nodes[left].dtype not in ('int', 'i32') or nodes[right].dtype not in ('int', 'i32'):
                 fail('scalar arithmetic requires two int values', op)
             left = append(Value(op.text, 'int', (left, right)))
         return left
@@ -537,10 +559,10 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         names[label.text] = current
         if peek() == ';':
             take()
-        elif index < len(tokens) and tokens[index-1].line == tokens[index].line:
+        elif index < token_count and tokens[index-1].line == tokens[index].line:
             fail('expected newline or semicolon after let')
 
-    if index != len(tokens):
+    if index != token_count:
         fail(f'unexpected token {peek()!r}')
     result = nodes[current].dtype
     if text and result.startswith('[') and nodes[current].kind != 'histogram':

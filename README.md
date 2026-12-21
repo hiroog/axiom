@@ -1,4 +1,4 @@
-# Axiom 0.44 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.45 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -9,6 +9,8 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
 ## コンパイル時間を調べる
+
+v0.45 では、同じ関数内で引数の値が同じ純粋な関数呼び出しを繰り返すと、最初の展開結果を再利用します。`python bench_bodies.py` で [関数本体の解析とコンパイル全体](docs/compiler_profile.md#関数本体の解析と展開) を比較できます。
 
 v0.44 の `python profile_compiler.py --split-declarations *.ax` は字句解析と関数宣言の読み取りを個別に測ります。[測定方法と旧版との比較](docs/compiler_profile.md#字句解析と宣言の分離計測)
 

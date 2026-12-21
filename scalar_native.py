@@ -18,11 +18,21 @@ def width(domain):
 
 
 def emit_scalar(graph, mode, parallel):
-    if mode != 'auto' or parallel:
-        raise ValueError('native scalar functions require auto mode without --parallel')
+    if mode not in ('auto', 'learn') or parallel:
+        raise ValueError('native scalar functions require auto or learn mode without --parallel')
     trees, domains = scalar_analysis(graph)
     live = graph.live()
+    exact, dynamic = _body(graph, trees, domains, live, fast=False)
+    fast = _body(graph, trees, domains, live, fast=True)[0] if dynamic else ''
+    driver = Path(__file__).with_name('scalar_driver.c').read_text(encoding='utf-8')
+    return (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
+            f'#define TRY_I64 {int(dynamic)}\n#define ADAPTIVE {int(mode == "learn")}\n'
+            + driver.replace('/* BODY */', exact).replace('/* FAST */', fast))
+
+
+def _body(graph, trees, domains, live, *, fast):
     lines = []
+    dynamic = False
     widths = {}
     cleanup = []
 
@@ -35,7 +45,7 @@ def emit_scalar(graph, mode, parallel):
     def compare(a, op, b):
         x, wx = a
         y, wy = b
-        if wx and wy:
+        if fast or (wx and wy):
             return f'{x} {op} {y}'
         if wx:
             return compare(b, FLIP[op], a)
@@ -44,7 +54,9 @@ def emit_scalar(graph, mode, parallel):
 
     def assign(src, depth):
         x, bits = src
-        if size:
+        if fast:
+            put(f'{dest} = (int{size or 64}_t)({x});', depth)
+        elif size:
             # A selected branch result fits the join even if its source
             # has a wider range outside this branch.
             value = x if bits else f'mpz_get_si({x})'
@@ -61,6 +73,12 @@ def emit_scalar(graph, mode, parallel):
             # about either operand (for example, a huge value times zero).
             cast = f'(int{max(size, wx, wy)}_t)'
             assign((f'{cast}({x}) {op} {cast}({y})', size), depth)
+            return
+        nonlocal dynamic
+        dynamic = True
+        if fast:
+            # The builtin checks representability in the destination type.
+            put(f'if (__builtin_{ARITH[op]}_overflow({x}, {y}, &{dest})) return 0;', depth)
             return
         args = []
         for (value, bits), tmp in zip((a, b), ('left', 'right')):
@@ -95,17 +113,22 @@ def emit_scalar(graph, mode, parallel):
             continue
         dest = f'v{i}'
         size = widths[i] = width(domains.get(i, UNKNOWN))
-        if i < graph.arity and not size:
+        if i < graph.arity and not size and not fast:
             put(f'mpz_srcptr {dest} = input[{i}];')
             continue
-        if size:
-            put(f'int{size}_t {dest};')
+        if fast or size:
+            put(f'int{size or 64}_t {dest};')
         else:
             put(f'mpz_t {dest};')
             put(f'mpz_init({dest});')
             cleanup.append(dest)
         if i < graph.arity:
-            assign((f'input[{i}]', None), 1)
+            if fast:
+                if not size:
+                    put(f'if (!mpz_fits_slong_p(input[{i}])) return -1;')
+                put(f'{dest} = mpz_get_si(input[{i}]);')
+            else:
+                assign((f'input[{i}]', None), 1)
         elif node.kind == 'literal':
             assign((f'({node.integer}L)', 32), 1)
         elif node.kind == 'if':
@@ -116,13 +139,14 @@ def emit_scalar(graph, mode, parallel):
         else:
             raise ValueError('native scalar target supports comparisons and +, -, * only')
     result, bits = operand(graph.result)
-    if bits:
+    if fast:
+        put(f'*answer = {result};')
+        put('return 1;')
+    elif bits:
         put(f'printf("%ld\\n", (long){result});')
     else:
         put(f'mpz_out_str(stdout, 10, {result});')
         put("putchar('\\n');")
     for name in cleanup:
         put(f'mpz_clear({name});')
-    driver = Path(__file__).with_name('scalar_driver.c').read_text(encoding='utf-8')
-    return (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
-            + driver.replace('/* BODY */', '\n'.join(lines)))
+    return '\n'.join(lines), dynamic

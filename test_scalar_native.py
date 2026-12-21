@@ -117,9 +117,61 @@ class NativeScalar(unittest.TestCase):
         self.check_paths('if n<0 {n*n} else {n}', [2**63-1, -2**63],
                          'i64=1 wide=0 overflow=1 skipped=0')
 
-    def test_learning_and_recovery(self):
-        data = [2**62]*12 + [1]*4 + [2**100]*32 + [3]*16
-        self.check_paths('n*n', data, 'i64=20 wide=0 overflow=12 skipped=32', 'learn')
-        self.check_paths('n*n', data, 'i64=20 wide=32 overflow=12 skipped=0')
-        self.check_paths('n*n', [2**62]*11 + [1]*21,
-                         'i64=21 wide=0 overflow=11 skipped=0', 'learn')
+    def test_learning_buckets(self):
+        inputs = [3, 2**62, 2**100] * 18
+        self.check_paths('n*n', inputs, 'i64=18 wide=18 overflow=18 skipped=0')
+        p = parse('fn f(n:int){n*n}')
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'program'
+            build_native(emit_c(p, 'learn'), exe)
+            out = subprocess.run([exe, '--stream', '--stats'], capture_output=True,
+                                 input=''.join(f'{x}\n' for x in inputs), text=True, check=True)
+        self.assertEqual(out.stdout.splitlines(), [str(x*x) for x in inputs])
+        stats = out.stderr.splitlines()
+        self.assertEqual(stats[0], 'i64=9 wide=18 overflow=9 skipped=18')
+        self.assertEqual(len(stats), 3)
+        for bucket, line in zip(('small', 'large'), stats[1:]):
+            self.assertRegex(line, rf'^bucket={bucket} rounds=1 try_ns=\d+ exact_ns=\d+ choice=(try|exact)$')
+
+    def test_measured_policy(self):
+        # Exercise the real C policy with deterministic durations. Both paths
+        # succeed, so a change of decision must come from timing alone.
+        code = emit_c(parse('fn f(n:int){n*n}'), 'learn')
+        code = code.replace('int main(', 'int program_main(') + r"""
+#include <assert.h>
+static void sample(Policy *p, unsigned fast, unsigned slow) {
+    for (unsigned i = 0; i < SAMPLES; i++) {
+        observe(p, 0, 1, 1 + (i == 0 ? 999999 : fast));
+        observe(p, 1, 1, 1 + slow);
+    }
+}
+int main(void) {
+    Policy *p = &policies[0];
+    sample(p, 150, 100);
+    assert(p->exact && p->median[0] == 150 && p->rest == REST);
+    mpz_t input[1];
+    mpz_init_set_ui(input[0], 3);
+    for (unsigned i = 0; i < REST; i++) dispatch(input);
+    assert(skipped == REST && !hits && !p->rest);
+    sample(p, 95, 100);
+    assert(p->exact);
+    p->rest = 0;
+    sample(p, 40, 100);
+    assert(!p->exact && p->rounds == 3);
+    dispatch(input);
+    assert(hits == 1);
+    p->rest = 0;
+    observe(p, 0, 1, 2);
+    observe(p, 1, 0, 0);
+    assert(!p->count && p->rest == REST && p->rounds == 3);
+    mpz_clear(input[0]);
+}
+"""
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d)/'policy'
+            build_native(code, exe)
+            self.assertEqual(subprocess.check_output([exe]), b'9\n'*239)
+
+    def test_learning_static_path(self):
+        self.check_paths('if n<0 {0} else {1}', VALUES,
+                         'i64=0 wide=0 overflow=0 skipped=0', 'learn')

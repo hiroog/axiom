@@ -20,9 +20,11 @@ def benchmark(records=100000, repeats=7):
             programs[name] = Path(d)/name
             build_native(code, programs[name])
         print('input,mode,records,median_ms,stats')
-        for case, value in [('small', 12345), ('overflow', 2**62), ('wide', 10**60)]:
-            data = f'{value}\n'.encode()*records
-            expected = f'{2*value+1}\n'.encode()*records
+        for case, pattern in [('small', [12345]), ('overflow', [2**62]), ('wide', [10**60]),
+                              ('mixed', [12345, 2**62, 10**60, 42])]:
+            values = (pattern * (records // len(pattern) + 1))[:records]
+            data = ''.join(f'{n}\n' for n in values).encode()
+            expected = ''.join(f'{2*n+1}\n' for n in values).encode()
             source, output = Path(d)/'input', Path(d)/'output'
             source.write_bytes(data)
             times = {name: [] for name in programs}
@@ -39,7 +41,7 @@ def benchmark(records=100000, repeats=7):
                         raise ValueError(f'incorrect output for {case} {name}')
                     if i:
                         times[name].append(elapsed * 1000)
-                    stats[name] = result.stderr.decode().strip()
+                    stats[name] = ' '.join(result.stderr.decode().splitlines())
             for name in programs:
                 print(f'{case},{name},{records},{median(times[name]):.2f},{stats[name]}')
 

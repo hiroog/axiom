@@ -1,5 +1,6 @@
 """Axiom source tokens with half-open code point spans."""
-from dataclasses import dataclass
+from collections import namedtuple
+from dataclasses import dataclass, fields
 from functools import lru_cache
 import re
 import string
@@ -10,6 +11,7 @@ DIGIT, NAME, SPACE, QUOTE = 1, 2, 3, 4
 OPERATOR, PUNCTUATION = -1, -2
 KEYWORDS = {'fn', 'let', 'if', 'else'}
 PAIRS = {'->', '=>', '==', '!=', '>=', '<='}
+PAIR_START = frozenset(pair[0] for pair in PAIRS)
 CHARACTER = re.compile(CHAR)
 # In function bodies only braces, quotes, newlines and invalid input need
 # individual attention when reading signatures. Never skip an unknown symbol.
@@ -52,8 +54,20 @@ class Token:
     column: int
 
 
+# Keep the public dataclass for tokens/asdict. The compiler only reads fields.
+_CompactToken = namedtuple('_CompactToken', [f.name for f in fields(Token)])
+
+
 def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
     """Scan once. Lines and columns start at one. CRLF is one line break."""
+    return _scan(source, Token, braces_only, headers_only, seed)
+
+
+def compiler_tokens(source):
+    return _scan(source, _CompactToken, False, False, False)
+
+
+def _scan(source, make_token, braces_only, headers_only, seed):
     # In header mode, leave the body to the expression parser. Still scan
     # literals and nested braces, but emit only the outer pair of braces.
     depth = 0
@@ -85,7 +99,8 @@ def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
                 i += 1
             if braces_only or depth:
                 continue
-            kind = 'keyword' if source[start:i] in KEYWORDS else 'identifier'
+            text = source[start:i]
+            kind = 'keyword' if text in KEYWORDS else 'identifier'
         elif group == DIGIT:
             while i < size and classify(source[i]) == DIGIT:
                 i += 1
@@ -96,7 +111,7 @@ def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
                 raise ValueError(f'{line}:{column}: invalid character literal')
             i = match.end()
             kind = 'character'
-        elif source[start:i+1] in PAIRS:
+        elif c in PAIR_START and source[start:i+1] in PAIRS:
             i += 1
             kind = 'operator'
         elif code := symbol(c):
@@ -115,4 +130,6 @@ def tokenize(source, *, braces_only=False, headers_only=False, seed=False):
             elif depth:
                 continue
         if not braces_only or c in '{}':
-            yield Token(kind, source[start:i], start, i, line, column)
+            if group != NAME:
+                text = source[start:i]
+            yield make_token(kind, text, start, i, line, column)

@@ -33,6 +33,43 @@ class IncrementalTests(unittest.TestCase):
             self.session.compile(src)
         self.assertEqual(str(actual.exception), str(expected.exception))
 
+    def test_reuse_header_across_body_edits(self):
+        src = 'fn add(x:int,y:int){x+y} fn main(x:int){add(x,1)}'
+        self.assertEqual(self.check(src).reused_declarations, ())
+        self.assertEqual(self.check(src).reused_declarations, ('add', 'main'))
+        changed = src.replace('x+y', 'x-y')
+        expected = cold(changed)
+        with patch('signatures.Reader.header', side_effect=AssertionError):
+            result = self.session.compile(changed)
+        self.assertEqual(result.code, expected)
+        self.assertEqual(result.reused_declarations, ('add', 'main'))
+        self.assertEqual(result.rebuilt, ('add', 'main'))
+        edited = changed.replace('y:int)', 'y:int) -> int ')
+        self.assertEqual(self.check(edited).reused_declarations, ('main',))
+
+    def test_reused_body_after_move(self):
+        src = (ROOT/'classify.ax').read_text().replace("'9'", "'}'")
+        self.check(src)
+        helper, main = src.split('\n\n')
+        moved = main + '\r\n   ' + helper
+        expected = cold(moved)
+        with patch('signatures.Reader.body', side_effect=AssertionError):
+            result = self.session.compile(moved)
+        self.assertEqual(result.code, expected)
+        self.assertEqual(result.reused_declarations, ('main', 'category'))
+        self.invalid(moved + '\n' + helper)
+        self.invalid(moved[:-1])
+
+    def test_bad_headers_and_recovery(self):
+        src = 'fn f(x:int){x} fn main(x:int){f(x)}'
+        self.check(src)
+        for change in [' ! io {', ' -> bad {', ' -> int {oops+', '']:
+            self.invalid(src.replace('{', change, 1))
+        self.invalid(src.replace('x:int)', 'x:int,x:int)', 1))
+        self.assertEqual(self.check('\n'+src).reused_declarations, ('f', 'main'))
+        self.assertEqual(self.check('fn main(x:int){x}').reused_declarations, ('main',))
+        self.assertEqual(self.check(src).reused_declarations, ('main',))
+
     def test_diamond_and_source_order(self):
         self.check(BASE)
         changed = BASE.replace('* 2', '* 3')
@@ -163,6 +200,7 @@ class LineCacheTests(unittest.TestCase):
                                       input=''.join(json.dumps({'source': s})+'\n'
                                                     for s in (src, src.replace('1', '2'))))
         second = json.loads(out.splitlines()[1])
+        self.assertEqual(second['reused_declarations'], ['f'])
         self.assertEqual((second['lexed_lines'], second['reused_lines']), (1, 2))
 
 

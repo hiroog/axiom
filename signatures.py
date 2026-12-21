@@ -81,8 +81,7 @@ class Reader:
             return f'[{name}]'
         return name
 
-    def declaration(self, allow_fragment):
-        start = self.take('fn')
+    def header(self):
         name = self.name('function name')
         self.take('(')
         argument = self.name('argument name')
@@ -106,36 +105,48 @@ class Reader:
             if not self.at('io') or self.current.start != bang.end:
                 self.fail('io immediately after !')
             self.take()
+        return name, argument, dtype, result, io, tuple(extra)
+
+    def body(self, name):
+        opening = self.take('{')
+        if self.bodies is not None:
+            depth = 1
+            body = []
+            while self.current is not None:
+                token = self.current
+                if token.text == '{':
+                    depth += 1
+                elif token.text == '}':
+                    depth -= 1
+                    if not depth:
+                        break
+                body.append(token)
+                self.current = next(self.tokens, None)
+            self.bodies[name] = body
+        if self.current is None:
+            self.fail(f"closing brace for {name} opened at {opening.line}:{opening.column}")
+        body_end = self.take('}').start
+        body_start = SPACE.match(self.source, opening.end).end()
+        return body_start, body_end
+
+    def declaration(self, allow_fragment):
+        start = self.take('fn')
+        name, argument, dtype, result, io, extra = self.header()
         body_start = body_end = None
         if self.current is not None or not allow_fragment:
-            opening = self.take('{')
-            if self.bodies is not None:
-                depth = 1
-                body = []
-                while self.current is not None:
-                    token = self.current
-                    if token.text == '{':
-                        depth += 1
-                    elif token.text == '}':
-                        depth -= 1
-                        if not depth:
-                            break
-                    body.append(token)
-                    self.current = next(self.tokens, None)
-                self.bodies[name] = body
-            if self.current is None:
-                self.fail(f"closing brace for {name} opened at {opening.line}:{opening.column}")
-            body_end = self.take('}').start
-            body_start = SPACE.match(self.source, opening.end).end()
+            body_start, body_end = self.body(name)
         return Signature(name, argument, dtype, result, io, start.line, start.column,
-                         body_start, body_end, tuple(extra))
+                         body_start, body_end, extra)
 
 
 SPACE = re.compile(r'\s*', re.ASCII)
 
 
 def signatures(source, *, allow_fragment=False, bodies=None, tokens=None):
-    reader = Reader(source, bodies, tokens)
+    return read_table(Reader(source, bodies, tokens), allow_fragment)
+
+
+def read_table(reader, allow_fragment=False):
     table = {}
     while True:
         sig = reader.declaration(allow_fragment and not table)

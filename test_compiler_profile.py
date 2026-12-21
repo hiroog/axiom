@@ -53,3 +53,42 @@ class CompilerProfile(unittest.TestCase):
         report = json.loads(out)
         self.assertEqual(report['repeats'], 2)
         self.assertEqual(report['aggregate']['median_ns'], report['files'][0]['median_ns'])
+
+class DeclarationProfile(unittest.TestCase):
+    def test_split_partition(self):
+        from profile_compiler import SPLIT
+        source = (ROOT/'functions.ax').read_text()
+        code, elapsed = measure(source, iter([0, 1, 3, 6, 10, 15, 21]).__next__, split=True)
+        self.assertEqual(elapsed, (1, 2, 3, 4, 5, 6))
+        self.assertEqual(code, measure(source)[0])
+        report = profile([ROOT/'functions.ax', ROOT/'lexer.ax'], 2, split=True)
+        self.assertEqual(tuple(report['aggregate']['stages_ns']), SPLIT)
+
+    def test_compact_matches_public_tokens(self):
+        from dataclasses import asdict
+        from lexer import compiler_tokens, tokenize
+        for source in ["fn f(n:i32) {\r\n if n<='🙂' {1} else {0}\r}",
+                       '== => <= >= != -> -!+=; {} 123abc let foo_7',
+                       *(path.read_text() for path in ROOT.glob('*.ax'))]:
+            self.assertEqual([asdict(t) for t in tokenize(source)],
+                             [t._asdict() for t in compiler_tokens(source)])
+
+    def test_diagnostics_match(self):
+        from lexer import compiler_tokens, tokenize
+        for source in ["fn f(n:int){\r\n '🙂' @}", "a\rb\n'bad'", "fn f(x:i32){🤔}"]:
+            with self.assertRaises(ValueError) as public:
+                list(tokenize(source))
+            with self.assertRaises(ValueError) as compact:
+                list(compiler_tokens(source))
+            self.assertEqual(str(public.exception), str(compact.exception))
+        with self.assertRaisesRegex(ValueError, '1:1: expected'):
+            parse_ir('bad header @')
+
+    def test_split_cli(self):
+        out = subprocess.check_output([sys.executable, ROOT/'profile_compiler.py',
+                                       '--split-declarations', '--repeat', '1',
+                                       '--json', ROOT/'endpoint.ax'])
+        stages = json.loads(out)['aggregate']['stages_ns']
+        self.assertIn('lex', stages)
+        self.assertIn('signatures', stages)
+        self.assertNotIn('declarations', stages)

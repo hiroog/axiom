@@ -30,12 +30,17 @@ def position(source, offset):
 
 
 class Reader:
-    def __init__(self, source, bodies):
+    def __init__(self, source, bodies, tokens=None):
         # bootstrap.py must still be able to import Signature without _lexer.py.
-        from lexer import tokenize
+        from lexer import compiler_tokens, tokenize
         self.source = source
         self.bodies = bodies
-        self.tokens = tokenize(source, headers_only=bodies is None)
+        if tokens is not None:
+            self.tokens = iter(tokens)
+        elif bodies is not None:
+            self.tokens = compiler_tokens(source)
+        else:
+            self.tokens = tokenize(source, headers_only=True)
         self.current = next(self.tokens, None)
 
     def fail(self, expected):
@@ -108,13 +113,15 @@ class Reader:
                 depth = 1
                 body = []
                 while self.current is not None:
-                    if self.at('{'):
+                    token = self.current
+                    if token.text == '{':
                         depth += 1
-                    elif self.at('}'):
+                    elif token.text == '}':
                         depth -= 1
                         if not depth:
                             break
-                    body.append(self.take())
+                    body.append(token)
+                    self.current = next(self.tokens, None)
                 self.bodies[name] = body
             if self.current is None:
                 self.fail(f"closing brace for {name} opened at {opening.line}:{opening.column}")
@@ -127,8 +134,8 @@ class Reader:
 SPACE = re.compile(r'\s*', re.ASCII)
 
 
-def signatures(source, *, allow_fragment=False, bodies=None):
-    reader = Reader(source, bodies)
+def signatures(source, *, allow_fragment=False, bodies=None, tokens=None):
+    reader = Reader(source, bodies, tokens)
     table = {}
     while True:
         sig = reader.declaration(allow_fragment and not table)

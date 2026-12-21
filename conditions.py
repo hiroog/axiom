@@ -169,30 +169,57 @@ def restrict(domain, op, k):
     return (lo, hi, excluded) if lo <= hi else None
 
 
-def simplify(tree, facts):
+def _link(le, left, right):
+    """Close <= after adding one edge. Only predecessors of left can gain paths."""
+    targets = le.get(right, frozenset()) | {right}
+    le.setdefault(left, frozenset())
+    for source, reachable in le.items():
+        if source == left or left in reachable:
+            le[source] = reachable | targets
+
+
+def _assume(order, left, op, right):
+    """Return a branch-local order or None if a required distinction collapses."""
+    le, distinct = order
+    le = le.copy()
+    if op in ('<', '<=', '=='):
+        _link(le, left, right)
+    if op in ('>', '>=', '=='):
+        _link(le, right, left)
+    if op in ('<', '>', '!='):
+        distinct = distinct + ((left, right),)
+    # Mutual reachability forces equality. A strict comparison is <= plus !=.
+    for a, b in distinct:
+        if a == b or (b in le.get(a, ()) and a in le.get(b, ())):
+            return None
+    return le, distinct
+
+
+def simplify(tree, facts, order=None):
     if tree[0] != 'if':
         return tree
     _, idx, op, k, yes, no = tree
     if isinstance(k, tuple):
-        # Track the sign of the difference using one key for both operand orders.
-        other = k[1]
-        if idx == other:
-            return simplify(yes if OPS[op](0, 0) else no, facts)
-        key = (min(idx, other), max(idx, other))
-        relation = op if idx < other else FLIP[op]
-        domain = facts.get(key, (-1, 1, frozenset()))
-        threshold = 0
+        if order is None:
+            order = ({}, ())
+        positive = _assume(order, idx, op, k[1])
+        negative = _assume(order, idx, NEGATE[op], k[1])
+        if positive is None:
+            return simplify(no, facts, order)
+        if negative is None:
+            return simplify(yes, facts, order)
+        a = simplify(yes, facts, positive)
+        b = simplify(no, facts, negative)
     else:
-        key, relation, threshold = idx, op, k
-        domain = facts.get(key, (-float('inf'), float('inf'), frozenset()))
-    positive = restrict(domain, relation, threshold)
-    negative = restrict(domain, NEGATE[relation], threshold)
-    if positive is None:
-        return simplify(no, facts)
-    if negative is None:
-        return simplify(yes, facts)
-    a = simplify(yes, {**facts, key: positive})
-    b = simplify(no, {**facts, key: negative})
+        domain = facts.get(idx, (-float('inf'), float('inf'), frozenset()))
+        positive = restrict(domain, op, k)
+        negative = restrict(domain, NEGATE[op], k)
+        if positive is None:
+            return simplify(no, facts, order)
+        if negative is None:
+            return simplify(yes, facts, order)
+        a = simplify(yes, {**facts, idx: positive}, order)
+        b = simplify(no, {**facts, idx: negative}, order)
     return a if a == b else ('if', idx, op, k, a, b)
 
 

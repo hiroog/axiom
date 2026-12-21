@@ -1,4 +1,4 @@
-# Axiom 0.34 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.35 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -9,6 +9,8 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
 ## Axiom でコンパイラの一部を作る
+
+v0.35 では [変数間の値域伝播](docs/conditions.md#値域の伝播) に対応しました。`python axiom.py check value_ranges.ax --ir` で、[サンプル](value_ranges.ax) の最後の比較が消える理由を確認できます。
 
 v0.34 では [比較の推移律](docs/conditions.md#比較の推移律) を使います。`a < b` と `b <= c` が成立する枝で、`a < c` の再判定を省きます。
 

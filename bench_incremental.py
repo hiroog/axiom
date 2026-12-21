@@ -1,0 +1,42 @@
+"""Alternate revisions, timing full and incremental Python auto builds."""
+from statistics import median
+from time import perf_counter_ns
+
+from axiom import emit
+from frontend import parse_ir
+from incremental import Session
+
+
+def source(change, size=64):
+    functions = [f'fn f{i}(n:int){{n*{i+1}+{int(i == change)}}}' for i in range(size)]
+    body = '+'.join(f'f{i}(x)' for i in range(size))
+    return '\n'.join(functions + ['fn main(x:int){' + body + '}'])
+
+
+def measure(versions, repeats=31):
+    session = Session()
+    session.compile(versions[-1])
+    full, delta = [], []
+    for i in range(repeats):
+        text = versions[i % len(versions)]
+        # Rotate order independently of which revision is being compiled.
+        for incremental in (True, False) if i % 4 < 2 else (False, True):
+            start = perf_counter_ns()
+            if incremental:
+                result = session.compile(text)
+                delta.append(perf_counter_ns()-start)
+            else:
+                code = emit(parse_ir(text).optimize(), 'auto', 1024)
+                full.append(perf_counter_ns()-start)
+        if code != result.code:
+            raise ValueError('incremental output differs from full build')
+    return median(full)/1e6, median(delta)/1e6, len(result.rebuilt), len(result.reused)
+
+
+if __name__ == '__main__':
+    base = source(None)
+    print('change,full_ms,incremental_ms,rebuilt,reused')
+    for name, text in [('unchanged', base), ('one helper', source(5)),
+                       ('main', base.replace('f0(x)', 'f0(x+1)')),
+                       ('all', base.replace('n*', 'n+').replace('f0(x)', 'f0(x+1)'))]:
+        print(name, *measure([text, base]), sep=',')

@@ -67,15 +67,19 @@ def compiler_tokens(source):
     return _scan(source, _CompactToken, False, False, False)
 
 
-def _scan(source, make_token, braces_only, headers_only, seed):
+def compiler_line(source, offset, end, line):
+    """Scan one complete physical line, preserving absolute token spans."""
+    return _scan(source, _CompactToken, False, False, False, offset, end, line)
+
+
+def _scan(source, make_token, braces_only, headers_only, seed, offset=0, end=None, line=1):
     # In header mode, leave the body to the expression parser. Still scan
     # literals and nested braces, but emit only the outer pair of braces.
     depth = 0
     classify = classes(seed).get
     symbol = symbols(seed).get
-    i = line_start = 0
-    line = 1
-    size = len(source)
+    i = line_start = offset
+    size = len(source) if end is None else end
     while i < size:
         if depth and (run := BODY_RUN.match(source, i)):
             i = run.end()

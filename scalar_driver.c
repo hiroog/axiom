@@ -148,7 +148,7 @@ static void dispatch(mpz_t *input) {
     run_path(input, exact);
     observe(p, exact, start, now_ns());
 #else
-    run_path(input, 0);
+    /* DEFAULT_DISPATCH */
 #endif
 }
 

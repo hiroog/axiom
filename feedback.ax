@@ -1,0 +1,8 @@
+fn score(n: int) -> int {
+    let x = n + 1
+    let y = x + 2
+    let z = y + 3
+    let w = z + 4
+    let v = w + 5
+    v * v
+}

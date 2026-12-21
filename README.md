@@ -1,4 +1,4 @@
-# Axiom 0.39 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.40 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -28,6 +28,15 @@ python bootstrap.py --check
 [文字分類・記号分類・端点計算・区間判定・件数への変換・探索方針の6部品](docs/bootstrap.md) を2回生成し、生成物、端点計算1,960ケース、区間の全75通りの大小関係、件数の判断全256通りを照合します。
 
 ## int は任意精度、表現はコンパイラが選ぶ
+
+v0.40 では [実行履歴を使った再コンパイル](docs/scalar_native.md#履歴を使って再コンパイルする) ができます。`--use-profile` で入力サイズ別の選択を組み込むと、完成した実行ファイルは履歴ファイルなしで動きます。
+
+```sh
+python axiom.py build feedback.ax --target native --mode learn -o trainer
+python -c 'print("3\n"*256+"4611686018427387904\n"*256, end="")' | ./trainer --stream --stats --profile score.axprof > /dev/null
+python axiom.py build feedback.ax --target native --use-profile score.axprof -o tuned
+echo 3 | ./tuned --stats
+```
 
 v0.39 では [スカラー版の学習履歴](docs/scalar_native.md#履歴を次の起動に引き継ぐ) を保存できます。計測途中でも、次回は続きから始められます。
 

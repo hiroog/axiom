@@ -24,22 +24,73 @@ static int try_i64(mpz_t *input, int64_t *answer) {
 
 static unsigned long long hits, wide, overflow, skipped;
 
-static void dispatch(mpz_t *input) {
+#if TRY_I64 && ADAPTIVE
+#include <time.h>
+
+enum { SAMPLES = 9, REST = 238 };
+typedef struct {
+    uint64_t ns[2][SAMPLES], median[2];
+    unsigned count, rest, exact;
+    unsigned long long rounds;
+} Policy;
+static Policy policies[2];
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
+    return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+
+static uint64_t median(uint64_t *a) {
+    for (unsigned i = 1; i < SAMPLES; i++) {
+        uint64_t value = a[i];
+        unsigned j = i;
+        while (j && a[j-1] > value) {
+            a[j] = a[j-1];
+            j--;
+        }
+        a[j] = value;
+    }
+    return a[SAMPLES/2];
+}
+
+static void observe(Policy *p, unsigned exact, uint64_t start, uint64_t end) {
+    if (!start || end <= start) {
+        // Never mix partial windows after an invalid clock reading.
+        p->count = 0;
+        p->rest = REST;
+        return;
+    }
+    p->ns[exact][p->count / 2] = end - start;
+    if (++p->count != 2 * SAMPLES) return;
+    for (unsigned i = 0; i < 2; i++) p->median[i] = median(p->ns[i]);
+    unsigned current = p->exact;
+    uint64_t old = p->median[current], other = p->median[!current];
+    if (other < old - old / 20) p->exact = !current;
+    p->rounds++;
+    p->count = 0;
+    p->rest = REST;
+}
+
+static void report(void) {
+    for (unsigned i = 0; i < 2; i++) {
+        Policy *p = &policies[i];
+        if (p->rounds)
+            fprintf(stderr, "bucket=%s rounds=%llu try_ns=%llu exact_ns=%llu choice=%s\n",
+                    i ? "large" : "small", p->rounds,
+                    (unsigned long long)p->median[0], (unsigned long long)p->median[1],
+                    p->exact ? "exact" : "try");
+    }
+}
+#endif
+
+static void run_path(mpz_t *input, unsigned exact) {
 #if TRY_I64
-    static unsigned attempts, misses, cooldown;
-    if (cooldown) {
-        cooldown--;
+    if (exact) {
         skipped++;
     } else {
         int64_t answer;
         int status = try_i64(input, &answer);
-        if (ADAPTIVE) {
-            misses += status != 1;
-            if (++attempts == 16) {
-                if (misses >= 12) cooldown = 32;
-                attempts = misses = 0;
-            }
-        }
         if (status == 1) {
             hits++;
             printf("%ld\n", (long)answer);
@@ -50,6 +101,33 @@ static void dispatch(mpz_t *input) {
     }
 #endif
     evaluate(input);
+}
+
+static void dispatch(mpz_t *input) {
+#if TRY_I64 && ADAPTIVE
+    unsigned large = 0;
+    for (unsigned i = 0; i < ARITY; i++) {
+        if (!mpz_fits_slong_p(input[i])) {
+            wide++;
+            evaluate(input);
+            return;
+        }
+        large |= !mpz_fits_sint_p(input[i]);
+    }
+    Policy *p = &policies[large];
+    if (p->rest) {
+        p->rest--;
+        run_path(input, p->exact);
+        return;
+    }
+    // Reverse each successive pair to avoid locking onto alternating inputs.
+    unsigned exact = (p->count ^ (p->count >> 1) ^ p->rounds) & 1;
+    uint64_t start = now_ns();
+    run_path(input, exact);
+    observe(p, exact, start, now_ns());
+#else
+    run_path(input, 0);
+#endif
 }
 
 static char *skip(char *s) {
@@ -104,6 +182,9 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < ARITY; i++) mpz_clear(input[i]);
     if (stats) fprintf(stderr, "i64=%llu wide=%llu overflow=%llu skipped=%llu\n",
                        hits, wide, overflow, skipped);
+#if TRY_I64 && ADAPTIVE
+    if (stats) report();
+#endif
     free(buf);
     return status;
 }

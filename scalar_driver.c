@@ -35,6 +35,28 @@ typedef struct {
 } Policy;
 static Policy policies[2];
 
+static unsigned sample_path(const Policy *p, unsigned j) {
+    return (j ^ (j >> 1) ^ p->rounds) & 1;
+}
+
+static int valid_snapshot(const Policy copy[2]) {
+    for (unsigned i = 0; i < 2; i++) {
+        const Policy *p = &copy[i];
+        if (p->count >= 2 * SAMPLES || p->rest > REST || p->exact > 1 ||
+            (p->count && p->rest) || p->rounds > UINT64_MAX / 2) return 0;
+        if (p->rounds && (!p->median[0] || !p->median[1])) return 0;
+        if (!p->rounds && (p->exact || p->median[0] || p->median[1])) return 0;
+        for (unsigned j = 0; j < p->count; j++) {
+            unsigned path = sample_path(p, j);
+            if (!p->ns[path][j / 2]) return 0;
+        }
+    }
+    return 1;
+}
+
+#define AX_SCALAR_PROFILE 1
+/* PROFILE */
+
 static uint64_t now_ns(void) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
@@ -121,7 +143,7 @@ static void dispatch(mpz_t *input) {
         return;
     }
     // Reverse each successive pair to avoid locking onto alternating inputs.
-    unsigned exact = (p->count ^ (p->count >> 1) ^ p->rounds) & 1;
+    unsigned exact = sample_path(p, p->count);
     uint64_t start = now_ns();
     run_path(input, exact);
     observe(p, exact, start, now_ns());
@@ -158,11 +180,28 @@ static int record(char *s, mpz_t *input) {
 
 int main(int argc, char **argv) {
     int stream = 0, stats = 0;
+#if TRY_I64 && ADAPTIVE
+    const char *profile = NULL;
+#endif
     for (int i = 1; i < argc; i++) {
         if (!stream && !strcmp(argv[i], "--stream")) stream = 1;
         else if (!stats && !strcmp(argv[i], "--stats")) stats = 1;
-        else return 2;
+#if TRY_I64 && ADAPTIVE
+        else if (!profile && !strcmp(argv[i], "--profile") && i+1 < argc && argv[i+1][0]
+                 && strncmp(argv[i+1], "--", 2))
+            profile = argv[++i];
+#endif
+        else {
+            fputs("invalid options (profiles require learn with dynamic arithmetic)\n", stderr);
+            return 2;
+        }
     }
+#if TRY_I64 && ADAPTIVE
+    if (profile && !load_profile(profile)) {
+        fputs("invalid or incompatible scalar profile\n", stderr);
+        return 2;
+    }
+#endif
     mpz_t input[ARITY];
     for (size_t i = 0; i < ARITY; i++) mpz_init(input[i]);
     char *buf = NULL;
@@ -184,6 +223,13 @@ int main(int argc, char **argv) {
                        hits, wide, overflow, skipped);
 #if TRY_I64 && ADAPTIVE
     if (stats) report();
+    if (profile && !status && !save_profile(profile)) {
+        fputs("cannot save scalar profile\n", stderr);
+        status = 2;
+    }
+    if (profile && !status && stats)
+        fprintf(stderr, "saved small=%u/%u large=%u/%u\n",
+                policies[0].count, policies[0].rest, policies[1].count, policies[1].rest);
 #endif
     free(buf);
     return status;

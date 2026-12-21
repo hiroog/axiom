@@ -1,4 +1,5 @@
 """Lower exact scalar IR to C. GMP is needed only for this backend."""
+import hashlib
 from pathlib import Path
 
 from _interval_fit import main as interval_fit
@@ -25,9 +26,14 @@ def emit_scalar(graph, mode, parallel):
     exact, dynamic = _body(graph, trees, domains, live, fast=False)
     fast = _body(graph, trees, domains, live, fast=True)[0] if dynamic else ''
     driver = Path(__file__).with_name('scalar_driver.c').read_text(encoding='utf-8')
-    return (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
+    source = (f'#define AX_GMP 1\n#define ARITY {graph.arity}\n#define INPUT_I32 {int(graph.scalar)}\n'
             f'#define TRY_I64 {int(dynamic)}\n#define ADAPTIVE {int(mode == "learn")}\n'
             + driver.replace('/* BODY */', exact).replace('/* FAST */', fast))
+    if dynamic and mode == 'learn':
+        profile = Path(__file__).with_name('native_profile.c').read_text(encoding='utf-8')
+        key = hashlib.sha256(source.encode()).hexdigest()
+        source = source.replace('/* PROFILE */', f'#define AXIOM_KERNEL_ID "{key}"\n' + profile)
+    return source
 
 
 def _body(graph, trees, domains, live, *, fast):

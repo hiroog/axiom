@@ -115,14 +115,14 @@ def verify_policy(rule):
             raise ValueError(f'count policy mismatch for facts {facts}')
 
 
-def compile_component(name, seed):
+def compile_component(name, seed, *, endpoint=None):
     source = (ROOT / name).read_text(encoding='utf-8')
     graph = parse_ir(source, bootstrap=seed)
     if graph.scalar or graph.unbounded:
         body = lower_range(graph, 'auto')
     else:
         body = lower(graph.optimize(), 'auto', count_rule=seed_count if seed else None,
-                     endpoint=seed_endpoint if seed else None, fit=seed_fit if seed else None)
+                     endpoint=seed_endpoint if seed else endpoint, fit=seed_fit if seed else None)
     return f'# Generated from {name} by python bootstrap.py\n{body}\n'
 
 

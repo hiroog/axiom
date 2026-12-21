@@ -195,39 +195,119 @@ def _assume(order, left, op, right):
     return le, distinct
 
 
-def simplify(tree, facts, order=None):
-    if tree[0] != 'if':
-        return tree
-    _, idx, op, k, yes, no = tree
-    if isinstance(k, tuple):
-        if order is None:
-            order = ({}, ())
-        positive = _assume(order, idx, op, k[1])
-        negative = _assume(order, idx, NEGATE[op], k[1])
-        if positive is None:
-            return simplify(no, facts, order)
-        if negative is None:
-            return simplify(yes, facts, order)
-        a = simplify(yes, facts, positive)
-        b = simplify(no, facts, negative)
+UNKNOWN = (-float('inf'), float('inf'), frozenset())
+I32 = (MIN, MAX, frozenset())
+
+
+def _propagate(facts, order):
+    """Narrow both ends along <= edges. Never mutate the parent branch."""
+    if not order or not facts:
+        return facts
+    le, distinct = order
+    strict = {frozenset(pair) for pair in distinct}
+    edges = [(a, b, int(frozenset((a, b)) in strict))
+             for a, targets in le.items() for b in targets if a != b]
+    result = facts.copy()
+    # A bounded number of passes suffices for simple paths. Stopping early
+    # with wider intervals is safe even when exclusions need more passes.
+    for _ in range(len(le) + 1):
+        changed = False
+        for a, b, gap in edges:
+            left, right = result.get(a, UNKNOWN), result.get(b, UNKNOWN)
+            upper = restrict(left, '<=', right[1] - gap)
+            lower = restrict(right, '>=', left[0] + gap)
+            if upper is None or lower is None:
+                return None
+            if upper != left or lower != right:
+                result[a], result[b] = upper, lower
+                changed = True
+        if not changed:
+            break
+    return result
+
+
+def _arithmetic(op, left, right):
+    a, b, _ = left
+    c, d, _ = right
+    if op == '+':
+        lo, hi = a + c, b + d
+    elif op == '-':
+        lo, hi = a - d, b - c
     else:
-        domain = facts.get(idx, (-float('inf'), float('inf'), frozenset()))
-        positive = restrict(domain, op, k)
-        negative = restrict(domain, NEGATE[op], k)
-        if positive is None:
-            return simplify(no, facts, order)
-        if negative is None:
-            return simplify(yes, facts, order)
-        a = simplify(yes, {**facts, idx: positive}, order)
-        b = simplify(no, {**facts, idx: negative}, order)
-    return a if a == b else ('if', idx, op, k, a, b)
+        # Zero times an open endpoint must not introduce a floating NaN.
+        products = [x * y if x and y else 0 for x in (a, b) for y in (c, d)]
+        lo, hi = min(products), max(products)
+    # Bound compiler work on repeated squaring. Runtime int stays exact.
+    if any(isinstance(x, int) and x.bit_length() > 256 for x in (lo, hi)):
+        return UNKNOWN
+    return lo, hi, frozenset()
 
 
-def render(node, term, optimize=True, *, input_i32=False):
+def _analyze(tree, facts, order=None):
+    """Return a simplified expression and a conservative range of its result."""
+    if tree[0] == 'ref':
+        return tree, facts.get(tree[1], UNKNOWN)
+    if tree[0] == 'lit':
+        return tree, (tree[1], tree[1], frozenset())
+    if tree[0] != 'if':
+        op, a, b = tree
+        return tree, _arithmetic(op, _analyze(a, facts)[1], _analyze(b, facts)[1])
+    _, idx, op, k, yes, no = tree
+
+    def branch(cmp):
+        if isinstance(k, tuple):
+            assumed = _assume(order or ({}, ()), idx, cmp, k[1])
+            if assumed is None:
+                return None
+            narrowed = _propagate(facts, assumed)
+        else:
+            value = restrict(facts.get(idx, UNKNOWN), cmp, k)
+            if value is None:
+                return None
+            assumed = order
+            narrowed = _propagate({**facts, idx: value}, order)
+        return (narrowed, assumed) if narrowed is not None else None
+
+    positive, negative = branch(op), branch(NEGATE[op])
+    if positive is None and negative is None:
+        # The enclosing path was already impossible.
+        return tree, UNKNOWN
+    if positive is None:
+        return _analyze(no, *negative)
+    if negative is None:
+        return _analyze(yes, *positive)
+    a, x = _analyze(yes, *positive)
+    b, y = _analyze(no, *negative)
+    merged = min(x[0], y[0]), max(x[1], y[1]), x[2] & y[2]
+    return (a if a == b else ('if', idx, op, k, a, b)), merged
+
+
+def simplify(tree, facts):
+    return _analyze(tree, facts)[0]
+
+
+def scalar_analysis(graph):
+    """Carry only joined result ranges across scalar IR nodes."""
+    ranges = {0: I32} if graph.scalar else {}
+    trees = {}
+    for i, node in enumerate(graph.values):
+        if node.kind == 'literal':
+            ranges[i] = node.integer, node.integer, frozenset()
+        elif node.kind == 'if':
+            facts = {j: ranges[v] for j, v in enumerate(node.inputs) if v in ranges}
+            trees[i], ranges[i] = _analyze(node.condition, facts)
+        elif node.kind in ('+', '-', '*'):
+            a, b = node.inputs
+            ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN))
+    return trees, ranges
+
+
+def render(node, term, optimize=True, *, input_i32=False, tree=None):
     facts = {j: (MIN, MAX, frozenset()) for j, i in enumerate(node.inputs) if input_i32 and i == 0}
     if node.kind == 'classify':
         facts[0] = (MIN, MAX, frozenset())
-    tree = simplify(node.condition, facts) if optimize else node.condition
+    if tree is None:
+        tree = simplify(node.condition, facts) if optimize else node.condition
 
     def visit(t):
         op = t[0]

@@ -1,0 +1,9 @@
+fn score(a: int, b: int) -> int {
+    let x = if a < b {
+        if b < 100 {
+            if a >= 0 { a } else { 0 }
+        } else { 0 }
+    } else { 0 };
+    let y = x * 2 + 1;
+    if y > 197 { 999 } else { y }
+}

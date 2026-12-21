@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 
-from conditions import render
+from conditions import render, scalar_analysis
 from polynomial import X, antidifference, combine, compose, display, horner, shift
 
 BOUND = r'(?:[A-Za-z_]\w*(?:\s*[+-]\s*[0-9]+)?|-?[0-9]+)'
@@ -110,6 +110,7 @@ def exact_affine(graph):
 
 def lower_range(graph, mode):
     closed = graph.strategy(mode) in ('closed-form', 'exact')
+    trees = scalar_analysis(graph)[0] if closed else {}
     if closed and graph.unbounded:
         affine = exact_affine(graph)
         if affine is not None:
@@ -170,7 +171,7 @@ def lower_range(graph, mode):
             lines.extend(reversed(steps))
             lines.append(f'        v{i} += x')
         elif node.kind == 'if':
-            lines.append(f'    v{i} = {render(node, term, closed, input_i32=graph.scalar)}')
+            lines.append(f'    v{i} = {render(node, term, closed, tree=trees.get(i))}')
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')

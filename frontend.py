@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
-from conditions import CHAR, IF, literal, parse_if, parse_token_if, render
+from conditions import CHAR, IF, literal, parse_if, parse_token_if, render, scalar_analysis
 from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, parse_map
@@ -167,6 +167,7 @@ class Graph:
 
     def describe(self):
         live = self.live()
+        trees, domains = scalar_analysis(self) if self.scalar or self.unbounded else ({}, {})
         labels = defaultdict(list)
         for name, idx in self.names:
             labels[idx].append(name)
@@ -177,7 +178,7 @@ class Graph:
                 args.append(str(node.integer))
             if node.condition:
                 args = [render(node, lambda j: f'%{j}', False)]
-                simplified = render(node, lambda j: f'%{j}', input_i32=self.scalar)
+                simplified = render(node, lambda j: f'%{j}', tree=trees.get(i))
                 if simplified != args[0]:
                     args.append('optimized: ' + simplified)
             if node.bounds:
@@ -190,6 +191,10 @@ class Graph:
                 args.append(str(node.count))
             label = ', '.join(labels[i])
             note = ' !io' if node.kind == 'trace' else ''
+            if i in domains and node.kind in ('if', '+', '-', '*'):
+                lo, hi, _ = domains[i]
+                if isinstance(lo, int) and isinstance(hi, int):
+                    note += f' range=[{lo}, {hi}]'
             if i not in live:
                 note += ' [dead]'
             rows.append(f'%{i} = {node.kind}({", ".join(args)}) : {node.dtype}{note}'

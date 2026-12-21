@@ -49,7 +49,15 @@ def emit_scalar(graph, mode, parallel, *, use_profile=None):
     return source
 
 
-def _body(graph, trees, domains, live, *, fast):
+def endpoint_body(graph):
+    """Share the checked scalar lowering with the in-process endpoint ABI."""
+    if not graph.unbounded or graph.arity != 5:
+        raise ValueError('expected five int parameters')
+    trees, domains = scalar_analysis(graph)
+    return _body(graph, trees, domains, graph.live(), fast=True, direct=True)[0]
+
+
+def _body(graph, trees, domains, live, *, fast, direct=False):
     lines = []
     dynamic = False
     widths = {}
@@ -142,7 +150,9 @@ def _body(graph, trees, domains, live, *, fast):
             put(f'mpz_init({dest});')
             cleanup.append(dest)
         if i < graph.arity:
-            if fast:
+            if direct:
+                put(f'{dest} = input[{i}];')
+            elif fast:
                 if not size:
                     put(f'if (!mpz_fits_slong_p(input[{i}])) return -1;')
                 put(f'{dest} = mpz_get_si(input[{i}]);')

@@ -10,6 +10,7 @@ from time import perf_counter_ns
 from _endpoint import main as installed
 from bootstrap import (COMPONENTS, ROOT, build, compile_component, seed_endpoint,
                        verify_endpoints)
+from direct_endpoint import build_direct, supported
 from frontend import parse_ir
 from native import build_native, emit_c
 
@@ -60,6 +61,22 @@ def specialize(cases, endpoint):
     return lookup
 
 
+def endpoint_cost(methods, cases):
+    """Isolate call costs on the same trace. Do not use this to select a build."""
+    inputs = cases * 128
+    times = {name: [] for name in methods}
+    names = list(methods)
+    for i in range(12):
+        offset = i % len(names)
+        for name in names[offset:] + names[:offset]:
+            rule = methods[name]
+            start = perf_counter_ns()
+            for case in inputs:
+                rule(case)
+            times[name].append((perf_counter_ns() - start) / len(inputs))
+    return {name: median(values) for name, values in times.items()}
+
+
 def benchmark(methods, expected):
     # Include parsing, analysis and code generation of the component that calls
     # endpoint. Exclude one-time training, worker startup and verification.
@@ -89,7 +106,7 @@ def select(samples):
     return times, min(eligible, key=times.get)
 
 
-def experiment():
+def experiment(*, call_times=None):
     expected = build()
     if any(path.read_bytes() != data for path, data in expected.items()):
         raise ValueError('installed compiler components differ from bootstrap')
@@ -132,6 +149,14 @@ def experiment():
             verify_endpoints(cached)
             check_components(cached, expected)
             methods = {'installed': installed, 'native': native, 'cached': cached}
+            if supported():
+                # IPC timings are not predictions for an in-process call.
+                direct = build_direct(graph, installed)
+                verify_endpoints(direct)
+                check_components(direct, expected)
+                methods['direct'] = direct
+            if call_times is not None:
+                call_times.update(endpoint_cost(methods, cases))
             times, selected = benchmark(methods, budget)
             # A local experiment must not silently replace installed modules.
             check_components(methods[selected], expected)
@@ -140,9 +165,13 @@ def experiment():
 
 if __name__ == '__main__':
     try:
-        calls, distinct, choice, times, selected = experiment()
+        call_times = {}
+        calls, distinct, choice, times, selected = experiment(call_times=call_times)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise SystemExit(f'endpoint experiment failed: {error}')
+    if 'direct' not in times:
+        print('direct skipped: requires Linux CPython development headers')
     print(f'training calls={calls} distinct endpoints={distinct} {choice}')
+    print('endpoint median ns/call:', *(f'{k}={v:.2f}' for k, v in call_times.items()))
     print('search_budget.ax median us/build:', *(f'{k}={v:.2f}' for k, v in times.items()))
     print(f'final verification={selected}, {len(COMPONENTS)} components identical, disk unchanged')

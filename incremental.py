@@ -1,6 +1,7 @@
 """Incremental Python auto builds. One process owns the last good revision."""
 from collections import defaultdict
 from dataclasses import dataclass
+from itertools import islice
 import json
 import re
 import sys
@@ -8,7 +9,7 @@ import sys
 from axiom import emit
 from frontend import build_ir, parse_ir
 from lexer import compiler_line, symbols
-from signatures import signatures
+from signatures import Reader, read_table
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class Build:
     emitted: bool
     lexed_lines: int = 0
     reused_lines: int = 0
+    reused_declarations: tuple[str, ...] = ()
 
 
 # Axiom tokens never cross CR/LF. Vertical tabs, form feeds and Unicode
@@ -104,6 +106,49 @@ class LineCache:
             self.count += 1
 
 
+class DeclarationReader(Reader):
+    def __init__(self, source, tokens, previous):
+        super().__init__(source, {}, tokens)
+        self.old_headers, self.old_bodies = previous
+        self.headers, self.spans = {}, {}
+        self.hits = []
+
+    def header(self):
+        first = self.current
+        old = self.old_headers.get(first.text) if first else None
+        # The exact match includes the opening brace. A new result type or
+        # effect after an otherwise identical prefix must be parsed.
+        if old and self.source.startswith(old[0], first.start):
+            for token in self.tokens:
+                if token.text == '{':
+                    self.current = token
+                    break
+            self.hits.append(first.text)
+            self.headers[first.text] = old
+            return old[1]
+        fields = super().header()
+        if self.at('{'):
+            self.headers[first.text] = self.source[first.start:self.current.end], fields
+        return fields
+
+    def body(self, name):
+        opening = self.current
+        old = self.old_bodies.get(name)
+        if old and opening and self.source.startswith(old[0], opening.start):
+            # Keep tokens from this revision for dependency-driven reparsing.
+            # Both braces match, so the enclosed token count is unchanged.
+            text, count, leading = old
+            self.bodies[name] = list(islice(self.tokens, count))
+            self.current = next(self.tokens)
+            end = self.take('}').start
+            self.spans[name] = old
+            return opening.start + leading, end
+        start, end = super().body(name)
+        self.spans[name] = (self.source[opening.start:end+1],
+                            len(self.bodies[name]), start - opening.start)
+        return start, end
+
+
 def keys(source, functions):
     multi = len(functions) > 1
     # Absolute positions can move without changing a valid graph. Preserve
@@ -132,13 +177,15 @@ def invalidate(previous, current, records):
 class Session:
     def __init__(self):
         self._lines = LineCache()
+        self._declarations = {}, {}
         self._keys = {}
         self._records = {}
         self._source = self._entry = self._code = None
 
     def compile(self, source):
         if source == self._source and self._code is not None:
-            return Build(self._code, (), tuple(self._keys), (), False, 0, self._lines.count)
+            return Build(self._code, (), tuple(self._keys), (), False, 0,
+                         self._lines.count, tuple(self._keys))
         lines = LineCache()
         try:
             return self._compile(source, lines)
@@ -147,9 +194,8 @@ class Session:
                 lines.rollback()
 
     def _compile(self, source, lines):
-        bodies = {}
-        functions = signatures(source, bodies=bodies, tokens=lines.scan(source, self._lines))
-        declarations = functions, bodies, symbols(False)
+        reader = DeclarationReader(source, lines.scan(source, self._lines), self._declarations)
+        declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
         dirty = invalidate(self._keys, current, self._records)
         reuse = {k: v for k, v in self._records.items() if k not in dirty}
@@ -166,9 +212,10 @@ class Session:
         result = Build(code, tuple(n for n in current if n not in reuse),
                        tuple(n for n in current if n in reuse),
                        tuple(n for n in self._keys if n not in current), emitted,
-                       lines.count - lines.hits, lines.hits)
+                       lines.count - lines.hits, lines.hits, tuple(reader.hits))
         # Commit only after every body (including unused helpers) and emission succeeded.
         lines.moves.clear()
+        self._declarations = reader.headers, reader.spans
         self._lines = lines
         self._keys, self._records = current, records
         self._source, self._entry, self._code = source, entry, code
@@ -185,7 +232,8 @@ def main():
             result = session.compile(request['source'])
             response = dict(ok=True, rebuilt=result.rebuilt, reused=result.reused,
                             removed=result.removed, emitted=result.emitted,
-                            lexed_lines=result.lexed_lines, reused_lines=result.reused_lines)
+                            lexed_lines=result.lexed_lines, reused_lines=result.reused_lines,
+                            reused_declarations=result.reused_declarations)
             if request.get('code', True):
                 response['code'] = result.code
         except (ValueError, RecursionError) as error:

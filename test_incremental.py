@@ -70,6 +70,57 @@ class IncrementalTests(unittest.TestCase):
         self.assertEqual(self.check('fn main(x:int){x}').reused_declarations, ('main',))
         self.assertEqual(self.check(src).reused_declarations, ('main',))
 
+    def test_skip_cached_body_without_collecting_tokens(self):
+        from bench_incremental import long_suffix
+        first, second = long_suffix(100)
+        self.assertEqual(self.check(first).skipped_body_tokens, 0)
+        with patch('incremental.LineCache.collect', side_effect=AssertionError):
+            self.assertEqual(self.check(second).skipped_body_tokens, 601)
+            self.assertEqual(self.check(second).skipped_body_tokens, 604)
+            self.assertEqual(self.check(first).skipped_body_tokens, 601)
+
+    def test_interior_row_is_skipped_as_a_unit(self):
+        class UnreadableTokens(list):
+            def __iter__(self):
+                raise AssertionError('visited cached body')
+
+            def __getitem__(self, key):
+                raise AssertionError('indexed cached body')
+
+        src = 'fn main(x:int){x+1}\nfn f(x:int){\nx+42\n}'
+        self.check(src)
+        rows = self.session._lines.by_text['x+42']
+        origin, tokens = rows[0]
+        rows[0] = origin, UnreadableTokens(tokens)
+        self.assertEqual(self.check(src.replace('+1', '+100')).skipped_body_tokens, 3)
+
+    def test_deferred_caller_across_line_boundaries(self):
+        helper = 'fn inc(x:int){x+1}'
+        other = 'fn unused(x:int){x+2}'
+        for sep in (' ', '\n', '\r\n', '\r'):
+            with self.subTest(sep=sep):
+                self.session = Session()
+                main = sep.join(['fn main(x:int){', '', 'let y=inc(x)', 'y+inc(x)', '}'])
+                if sep == ' ':
+                    main = 'fn main(x:int){inc(x)+inc(x)}'
+                src = helper + ' ' + main + ' ' + other
+                self.check(src)
+                edited = src.replace('x+1', 'x+1000')
+                result = self.check(edited)
+                self.assertEqual(result.rebuilt, ('inc', 'main'))
+                self.assertEqual(result.skipped_body_tokens, 3)
+                self.invalid(edited.replace('inc(x:int)', 'inc(x:int,y:int)'))
+                moved = '\n' + other + sep + main + sep + helper
+                self.assertEqual(self.check(moved).skipped_body_tokens, 3)
+
+    def test_skip_adjacent_bodies_and_recover_after_error(self):
+        src = 'fn a(x:int){x}fn b(x:int){x+2}fn main(x:int){a(x)+b(x)}'
+        self.check(src)
+        self.invalid('\n' + src + '@')
+        self.invalid(src.replace('x+2', 'x+'))
+        self.assertEqual(self.check('\n' + src).skipped_body_tokens, 13)
+        self.assertEqual(self.check(src.replace('x+2', 'x-3')).skipped_body_tokens, 1)
+
     def test_diamond_and_source_order(self):
         self.check(BASE)
         changed = BASE.replace('* 2', '* 3')
@@ -200,6 +251,7 @@ class LineCacheTests(unittest.TestCase):
                                       input=''.join(json.dumps({'source': s})+'\n'
                                                     for s in (src, src.replace('1', '2'))))
         second = json.loads(out.splitlines()[1])
+        self.assertEqual(second['skipped_body_tokens'], 0)
         self.assertEqual(second['reused_declarations'], ['f'])
         self.assertEqual((second['lexed_lines'], second['reused_lines']), (1, 2))
 

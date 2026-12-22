@@ -453,3 +453,71 @@ class LocalEditTests(unittest.TestCase):
         self.assertEqual(result.code, cold(src))
         self.assertEqual(s.edit(pos, pos+1, 'add(x)').code,
                          cold(src[:pos] + 'add(x)' + src[pos+1:]))
+
+
+class MultilineEditTests(unittest.TestCase):
+    def test_body_splices_leave_other_functions_alone(self):
+        from bench_incremental import long_suffix
+        suffix = long_suffix(200)[0].split('\n', 1)[1]
+        src = 'fn main(x:int){\r\n    x+1\r\n}\r\n' + suffix
+        session, full = Session(), Session()
+        session.compile(src)
+        full.compile(src)
+        with patch.object(session, '_materialize', side_effect=AssertionError), \
+             patch.object(session, '_update', side_effect=AssertionError):
+            for before, after in [('x+1', 'let y=x+3\r\n    y+2'),
+                                  ('y+2', 'y+1000'), ('\r\n    y', '\n\n    y'),
+                                  ('let y=x+3\n\n    y+1000', 'x+1'),
+                                  ('\r\n    x+1\r\n', 'x+2'), ('x+2', '\nx+3\n')]:
+                pos = src.index(before)
+                src = src[:pos] + after + src[pos+len(before):]
+                result = session.edit(pos, pos + len(before), after)
+                self.assertEqual(result, full.compile(src))
+                self.assertEqual(result.code, cold(src))
+        self.assertFalse(session.compile(src).emitted)
+
+    def test_duplicate_lines_switch_and_rollback(self):
+        src = 'fn f(x:int){\n\nx+1\n}\nfn main(x:int){\n\nx+1\n}\nfn g(x:int){\nx+1\n}'
+        session, full = Session(), Session()
+        session.compile(src)
+        full.compile(src)
+        for name, before, after in [('main', 'x+1', '\n\nf(x)\n'),
+                                    ('main', 'f(x)', 'x+1'),
+                                    ('main', '\n\n\n\n', '\n'),
+                                    ('g', 'x+1', 'x+12'),
+                                    ('main', 'x+1', 'g(x)'),
+                                    ('g', 'x+12', 'x+3')]:
+            pos = src.index(before, src.index('{', src.index('fn ' + name)))
+            with self.assertRaises(ValueError) as expected:
+                cold(src[:pos] + '@' + src[pos:])
+            with self.assertRaises(ValueError) as actual:
+                session.edit(pos, pos, '@')
+            self.assertEqual(str(actual.exception), str(expected.exception))
+            src = src[:pos] + after + src[pos+len(before):]
+            self.assertEqual(session.edit(pos, pos+len(before), after), full.compile(src))
+            for key, rows in session._lines.by_text.items():
+                self.assertEqual(len(rows), len(full._lines.by_text[key]))
+                self.assertEqual(len(rows), len({id(origin) for origin, _ in rows}))
+
+    def test_multiline_shared_boundary_and_called_helper(self):
+        for src in ['fn f(x:int){x} fn main(x:int){\nx+1\n}',
+                    'fn main(x:int){\nx+1\n} fn f(x:int){x}',
+                    'fn f(x:int){\nx+1\n}\nfn main(x:int){f(x)}']:
+            session = Session()
+            session.compile(src)
+            pos = src.index('+1') + 1
+            result = session.edit(pos, pos+1, '100')
+            self.assertEqual(result.code, cold(src.replace('+1', '+100')))
+            self.assertIsNone(session._pending)
+
+    def test_large_dominant_function_uses_normal_update(self):
+        from bench_incremental import long_suffix
+        src = long_suffix(300)[0]
+        session = Session()
+        session.compile(src)
+        pos = src.index('x+299') + 2
+        with patch.object(session, '_update', wraps=session._update) as update:
+            result = session.edit(pos, pos + 3, '400')
+        update.assert_called_once()
+        self.assertEqual(result.code, cold(src.replace('x+299', 'x+400')))
+        self.assertEqual(result.rebuilt, ('helper',))

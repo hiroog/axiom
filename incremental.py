@@ -219,12 +219,15 @@ class DeclarationReader(Reader):
         return start, end
 
 
-def keys(source, functions):
-    multi = len(functions) > 1
+def function_key(source, sig, multi):
     # Absolute positions can move without changing a valid graph. Preserve
     # internal whitespace because newlines can delimit bindings.
-    return {name: (multi, sig.argument, sig.extra, sig.input, sig.result, sig.io,
-                   source[sig.body_start:sig.body_end])
+    return (multi, sig.argument, sig.extra, sig.input, sig.result, sig.io,
+            source[sig.body_start:sig.body_end])
+
+
+def keys(source, functions):
+    return {name: function_key(source, sig, len(functions) > 1)
             for name, sig in functions.items()}
 
 
@@ -249,30 +252,114 @@ class Session:
         self._lines = LineCache()
         self._declarations = {}, {}
         self._keys = {}
+        self._functions = {}
+        self._isolated = {}
+        self._pending = None
         self._records = {}
         self._source = self._entry = self._code = None
 
     def edit(self, start, end, text):
         """Replace [start, end) in the last successful source, in Unicode code points."""
-        old = self._source
-        if old is None:
+        if self._source is None:
             raise ValueError('edit requires a successful initial compile')
-        if type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(old):
+        size = len(self._source)
+        if self._pending:
+            _, old_line, new_line = self._pending
+            size += len(new_line) - len(old_line)
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end <= size:
             raise ValueError('expected integer offsets 0 <= start <= end <= source length')
         if not isinstance(text, str):
             raise ValueError('expected edit text to be a string')
+        if '\r' not in text and '\n' not in text:
+            result = self._local_edit(start, end, text)
+            if result is not None:
+                return result
+        old = self._materialize()
         if end - start == len(text) and old.startswith(text, start):
-            return self.compile(old)
+            return self._unchanged()
         source = old[:start] + text + old[end:]
-        spans = edited_spans(self._lines.spans, source, start, end, len(source) - len(old))
+        spans = None
+        if not self._pending:
+            spans = edited_spans(self._lines.spans, source, start, end, len(source) - len(old))
         return self._update(source, spans)
 
+    def _materialize(self):
+        if not self._pending:
+            return self._source
+        left, original, line = self._pending
+        return self._source[:left] + line + self._source[left + len(original):]
+
+    def _unchanged(self):
+        return Build(self._code, (), tuple(self._keys), (), False, 0,
+                     self._lines.count, tuple(self._keys),
+                     sum(span[1] for span in self._declarations[1].values()))
+
     def compile(self, source):
-        if source == self._source and self._code is not None:
-            return Build(self._code, (), tuple(self._keys), (), False, 0,
-                         self._lines.count, tuple(self._keys),
-                         sum(span[1] for span in self._declarations[1].values()))
+        if self._code is not None and source == self._materialize():
+            return self._unchanged()
         return self._update(source, None)
+
+    def _local_edit(self, start, end, text):
+        # Only one replacement line is held against the last full snapshot.
+        # The original line index remains valid up to and including its start.
+        spans = self._lines.spans
+        i = bisect_right(spans, self._pending[0] if self._pending else start,
+                         key=itemgetter(0)) - 1
+        left, right, original = spans[i]
+        line = self._pending[2] if self._pending else original
+        if not left <= start <= end <= left + len(line):
+            return None
+        if end - start == len(text) and line.startswith(text, start - left):
+            return self._unchanged()
+        # The complete function must occupy this line alone. Keep both braces
+        # intact so no declaration outside the line can change meaning.
+        name = self._isolated.get(i)
+        if name is None:
+            return None
+        sig = self._functions[name]
+        body = self._declarations[1][name][0]
+        close = sig.body_end + len(line) - len(original)
+        opening = close - len(body) + 1
+        if not opening < start <= end <= close:
+            return None
+        changed = line[:start-left] + text + line[end-left:]
+        stop = spans[i+1][0] if i+1 < len(spans) else len(self._source)
+        local = changed + self._source[right:stop]
+        cache = LineCache()
+        reader = DeclarationReader(local, cache.scan(local, LineCache()), self._declarations, cache)
+        try:
+            table = read_table(reader)
+            if tuple(table) != (name,):
+                return None
+            current = self._keys.copy()
+            current[name] = function_key(local, table[name], len(current) > 1)
+            reuse = self._records.copy()
+            if current[name] != self._keys[name]:
+                del reuse[name]
+            # Other functions replay their checked graphs. Only the new
+            # signature and its tokens need positions in the local string.
+            functions = self._functions | table
+            records = {}
+            entry = build_ir(local, functions, reader.bodies, symbols(False),
+                             reuse=reuse, record=records)
+        except (ValueError, RecursionError):
+            # Re-run with global coordinates for canonical diagnostics.
+            return None
+        emitted = entry is not self._entry
+        code = emit(entry.optimize(), 'auto', 1024) if emitted else self._code
+        skipped = sum(span[1] for n, span in self._declarations[1].items() if n != name)
+        result = Build(code, () if name in reuse else (name,),
+                       tuple(n for n in current if n in reuse), (), emitted,
+                       1, self._lines.count - 1, tuple(current), skipped)
+        # Publish only after successful emission. A complete function line
+        # is unique by name, so its cache key has exactly one occurrence.
+        del self._lines.by_text[line]
+        self._lines.by_text[changed] = cache.by_text[changed]
+        self._pending = left, original, changed
+        self._declarations[1][name] = reader.spans[name]
+        self._keys, self._records = current, records
+        self._entry, self._code = entry, code
+        return result
 
     def _update(self, source, spans):
         lines = LineCache()
@@ -312,6 +399,17 @@ class Session:
         # Commit only after every body (including unused helpers) and emission succeeded.
         lines.moves.clear()
         lines.rows.clear()
+        self._functions = declarations[0]
+        called = {child for _, children, _ in records.values() for child in children}
+        self._isolated = {}
+        for name, sig in self._functions.items():
+            index = sig.line - 1
+            left, right, line = lines.spans[index]
+            if (name not in called and sig.body_end < right
+                    and not line[:sig.column-1].strip()
+                    and not line[sig.body_end-left+1:].strip()):
+                self._isolated[index] = name
+        self._pending = None
         self._declarations = reader.headers, reader.spans
         self._lines = lines
         self._keys, self._records = current, records

@@ -85,6 +85,10 @@ def benchmark_edits():
             ('long suffix', long, long.index('+1') + 1, '1', '10'),
             ('long prefix', long, long.index('x+1999') + 2, '1999', '2000')]:
         print(name, *measure_edit(src, offset, old, new), sep=',')
+    for size in (200, 8000):
+        src = long_suffix(size)[0]
+        print(f'suffix {size} bindings', *measure_edit(src, src.index('+1') + 1, '1', '10'),
+              sep=',')
 
 
 if __name__ == '__main__':

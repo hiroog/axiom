@@ -390,3 +390,66 @@ class EditTests(unittest.TestCase):
                                                        False, True, True])
         self.assertEqual(results[-2]['code'], cold(src.replace('1', '20')))
         self.assertNotIn('code', results[-1])
+
+
+class LocalEditTests(unittest.TestCase):
+    def test_repeated_edits_never_walk_the_suffix(self):
+        from bench_incremental import long_suffix
+        src = long_suffix()[0]
+        session = Session()
+        session.compile(src)
+        cache = session._lines
+        pos = src.index('+1') + 1
+        with patch.object(session, '_materialize', side_effect=AssertionError), \
+             patch.object(session, '_update', side_effect=AssertionError):
+            for before, after in [('1', '10000'), ('10000', '2'), ('2', '2'), ('2', '1')]:
+                result = session.edit(pos, pos + len(before), after)
+                src = src[:pos] + after + src[pos + len(before):]
+                self.assertEqual(result.code, cold(src))
+                self.assertIs(cache, session._lines)
+                self.assertEqual(result.reused_lines, 2004 if before == after else 2003)
+        self.assertFalse(session.compile(src).emitted)
+
+    def test_dependency_changes_and_switch_to_another_line(self):
+        src = 'fn a(x:int){x+1}\r\n  fn main(x:int){a(x)} \r\nfn b(x:int){x+2}'
+        s, full = Session(), Session()
+        s.compile(src)
+        full.compile(src)
+        for before, after in [('a(x)', 'b(x)+10'), ('+10', '+10000'), ('+2', '+4'),
+                              ('+1}', '+20}'), ('+10000', '+3'), ('\r\n', '\n')]:
+            offset = src.index(before)
+            src = src[:offset] + after + src[offset+len(before):]
+            result = s.edit(offset, offset+len(before), after)
+            self.assertEqual(result, full.compile(src))
+            self.assertEqual(result.code, cold(src))
+
+    def test_failure_does_not_replace_pending_line(self):
+        src = 'fn f(x:int){x}\nfn main(x:int){f(x)+1}'
+        s = Session()
+        s.compile(src)
+        pos = src.index('+1') + 1
+        s.edit(pos, pos+1, '123')
+        with patch('incremental.emit', side_effect=ValueError('emit failed')):
+            with self.assertRaisesRegex(ValueError, 'emit failed'):
+                s.edit(pos, pos+3, '4')
+        for invalid in ['@', 'oops', 'main(x)', '1} fn f(x:int){x', '\n@']:
+            with self.assertRaises(ValueError) as expected:
+                cold(src[:pos] + invalid + '}')
+            with self.assertRaises(ValueError) as actual:
+                s.edit(pos, pos+3, invalid)
+            self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertEqual(s.edit(pos, pos+3, '5').code, cold(src[:pos] + '5}'))
+        self.assertEqual(s.compile(src).code, cold(src))
+
+    def test_structural_edit_and_shared_lines(self):
+        src = 'fn main(x:int){x+1}'
+        s = Session()
+        s.compile(src)
+        pos = src.index('1')
+        changed = '2}fn add(x:int){x+1'
+        result = s.edit(pos, pos+1, changed)
+        self.assertEqual(result.rebuilt, ('main', 'add'))
+        src = src[:pos] + changed + '}'
+        self.assertEqual(result.code, cold(src))
+        self.assertEqual(s.edit(pos, pos+1, 'add(x)').code,
+                         cold(src[:pos] + 'add(x)' + src[pos+1:]))

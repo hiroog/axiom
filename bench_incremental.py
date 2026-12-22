@@ -1,4 +1,5 @@
 """Alternate revisions, timing full and incremental Python auto builds."""
+import argparse
 from statistics import median
 from time import perf_counter_ns
 
@@ -42,7 +43,29 @@ def measure(versions, repeats=31):
             result.skipped_body_tokens)
 
 
-if __name__ == '__main__':
+def measure_edit(source, offset, before, after, repeats=31):
+    """Compare two warm sessions. Exclude JSON I/O and editor-side preparation."""
+    whole, ranged = Session(), Session()
+    whole.compile(source)
+    ranged.compile(source)
+    if not source.startswith(before, offset):
+        raise ValueError('edit does not match source')
+    changed = source[:offset] + after + source[offset + len(before):]
+    expected = [emit(parse_ir(src).optimize(), 'auto', 1024) for src in (changed, source)]
+    times = [[], []]
+    for i in range(repeats):
+        src, old, new = (changed, before, after) if i % 2 == 0 else (source, after, before)
+        end = offset + len(old)
+        for use_edit in ((0, 1) if i % 4 < 2 else (1, 0)):
+            start = perf_counter_ns()
+            result = ranged.edit(offset, end, new) if use_edit else whole.compile(src)
+            times[use_edit].append(perf_counter_ns() - start)
+            if result.code != expected[i % 2]:
+                raise ValueError('edit output differs from full build')
+    return tuple(median(t) / 1e6 for t in times)
+
+
+def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
     for name, text in [('unchanged', base), ('one helper', source(5)),
@@ -51,3 +74,23 @@ if __name__ == '__main__':
                        ('all', base.replace('n*', 'n+').replace('f0(x)', 'f0(x+1)'))]:
         print(name, *measure([text, base]), sep=',')
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
+
+
+def benchmark_edits():
+    base = source(None)
+    print('change,session_compile_ms,session_edit_ms')
+    long = long_suffix()[0]
+    for name, src, offset, old, new in [
+            ('helper', base, base.index('n*6+0') + 4, '0', '1'),
+            ('long suffix', long, long.index('+1') + 1, '1', '10'),
+            ('long prefix', long, long.index('x+1999') + 2, '1999', '2000')]:
+        print(name, *measure_edit(src, offset, old, new), sep=',')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--edit', action='store_true', help='compare full-source and range updates')
+    if parser.parse_args().edit:
+        benchmark_edits()
+    else:
+        benchmark_builds()

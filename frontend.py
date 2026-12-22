@@ -258,7 +258,8 @@ def read_declarations(source, *, bootstrap=False):
     return functions, bodies, priority
 
 
-def build_ir(source, functions, bodies, priority, *, bootstrap=False, reuse=None, record=None):
+def build_ir(source, functions, bodies, priority, *, bootstrap=False, reuse=None, record=None,
+             source_overrides=None):
     multi = len(functions) > 1
     entry = 'main' if multi else next(iter(functions))
     if entry not in functions:
@@ -296,7 +297,10 @@ def build_ir(source, functions, bodies, priority, *, bootstrap=False, reuse=None
                 build(child)
             charge(cost)
         else:
-            graph = parse_body(source, functions[name], bodies[name], name == entry,
+            # Local edits can pair the edited function with snapshot callers.
+            # Each body must use the source matching its own token offsets.
+            body_source = source_overrides.get(name, source) if source_overrides else source
+            graph = parse_body(body_source, functions[name], bodies[name], name == entry,
                                multi, build, charge, priority, bootstrap)
         if record is not None:
             record[name] = graph, tuple(dependencies[name]), costs[name]

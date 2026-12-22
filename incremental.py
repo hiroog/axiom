@@ -1,7 +1,7 @@
 """Incremental Python auto builds. One process owns the last good revision."""
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 from operator import itemgetter
 import re
@@ -257,6 +257,7 @@ class Pending:
     stop: int
     source: str
     counts: Counter
+    callers: dict = field(default_factory=dict)
 
     @property
     def delta(self):
@@ -318,6 +319,22 @@ class Session:
             return self._unchanged()
         return self._update(source, None)
 
+    def _caller_tokens(self, sig):
+        # The edited function occupies separate lines. Caller lines still
+        # exist in the snapshot, but their pooled origins may have moved.
+        tokens = []
+        spans = self._lines.spans
+        for index in range(sig.line - 1, len(spans)):
+            offset, end, text = spans[index]
+            if end > sig.body_start:
+                origin = Origin(offset, index + 1)
+                for t in self._lines.by_text[text][0][1]:
+                    if sig.body_start <= offset + t.column - 1 < sig.body_end:
+                        tokens.append(RelativeToken(t.kind, t.text, t.column, origin))
+            if end >= sig.body_end:
+                break
+        return tokens
+
     def _local_edit(self, start, end, text):
         # All coordinates outside the active function refer to the snapshot.
         # Switch back to a full update when the edit leaves that function.
@@ -349,15 +366,17 @@ class Session:
                 return None
             current = self._keys.copy()
             current[name] = function_key(local, table[name], len(current) > 1)
-            reuse = self._records.copy()
-            if current[name] != self._keys[name]:
-                del reuse[name]
-            # Other functions replay their checked graphs. Only the new
-            # signature and its tokens need positions in the local string.
+            dirty = invalidate(self._keys, current, self._records)
+            reuse = {k: v for k, v in self._records.items() if k not in dirty}
+            callers = part.callers.copy()
+            for caller in dirty - {name}:
+                if caller not in callers:
+                    callers[caller] = self._caller_tokens(self._functions[caller])
+                reader.bodies[caller] = callers[caller]
             functions = self._functions | table
             records = {}
-            entry = build_ir(local, functions, reader.bodies, symbols(False),
-                             reuse=reuse, record=records)
+            entry = build_ir(self._source, functions, reader.bodies, symbols(False),
+                             reuse=reuse, record=records, source_overrides={name: local})
         except (ValueError, RecursionError):
             # Re-run with global coordinates for canonical diagnostics.
             return None
@@ -366,11 +385,11 @@ class Session:
             cache.rollback()
         emitted = entry is not self._entry
         code = emit(entry.optimize(), 'auto', 1024) if emitted else self._code
-        skipped = sum(span[1] for n, span in self._declarations[1].items() if n != name)
+        skipped = sum(span[1] for n, span in self._declarations[1].items() if n != name and n in reuse)
         counts = Counter({t: len(rows) for t, rows in cache.by_text.items()})
         total = self._lines.count - part.counts.total() + cache.count
         lexed = cache.count - cache.hits
-        result = Build(code, () if name in reuse else (name,),
+        result = Build(code, tuple(n for n in current if n in dirty),
                        tuple(n for n in current if n in reuse), (), emitted,
                        lexed, total - lexed, tuple(current), skipped)
         # Publish after emission. Only the touched buckets can change size.
@@ -384,7 +403,7 @@ class Session:
             if len(rows) > part.counts[t]:
                 self._lines.by_text[t].extend(rows[part.counts[t]:])
         self._lines.count = total
-        self._pending = Pending(name, part.left, part.stop, local, counts)
+        self._pending = Pending(name, part.left, part.stop, local, counts, callers)
         self._declarations[1][name] = reader.spans[name]
         self._keys, self._records = current, records
         self._entry, self._code = entry, code
@@ -429,11 +448,8 @@ class Session:
         lines.moves.clear()
         lines.rows.clear()
         self._functions = declarations[0]
-        called = {child for _, children, _ in records.values() for child in children}
         self._isolated = []
         for name, sig in self._functions.items():
-            if name in called:
-                continue
             first = sig.line - 1
             left, _, head = lines.spans[first]
             after = bisect_right(lines.spans, sig.body_end, key=itemgetter(0))

@@ -38,12 +38,13 @@ def measure(versions, repeats=31):
         if code != result.code:
             raise ValueError('incremental output differs from full build')
     return (median(full)/1e6, median(delta)/1e6, len(result.rebuilt), len(result.reused),
-            result.lexed_lines, result.reused_lines, len(result.reused_declarations))
+            result.lexed_lines, result.reused_lines, len(result.reused_declarations),
+            result.skipped_body_tokens)
 
 
 if __name__ == '__main__':
     base = source(None)
-    print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations')
+    print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
     for name, text in [('unchanged', base), ('one helper', source(5)),
                        ('longer line', base.replace('n*6+0', 'n*6+1000')),
                        ('main', base.replace('f0(x)', 'f0(x+1)')),

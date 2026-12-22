@@ -1,7 +1,6 @@
 """Incremental Python auto builds. One process owns the last good revision."""
 from collections import defaultdict
 from dataclasses import dataclass
-from itertools import islice
 import json
 import re
 import sys
@@ -22,6 +21,7 @@ class Build:
     lexed_lines: int = 0
     reused_lines: int = 0
     reused_declarations: tuple[str, ...] = ()
+    skipped_body_tokens: int = 0
 
 
 # Axiom tokens never cross CR/LF. Vertical tabs, form feeds and Unicode
@@ -31,11 +31,20 @@ NEWLINE = re.compile(r'\r\n?|\n')
 
 def line_spans(source):
     start = 0
+    if '\r' not in source:
+        # Split only on LF. str.splitlines would split valid character literals.
+        for text in source.split('\n'):
+            if start == len(source):
+                break
+            end = start + len(text)
+            yield start, end, text
+            start = end + 1
+        return
     for match in NEWLINE.finditer(source):
-        yield start, match.start()
+        yield start, match.start(), source[start:match.start()]
         start = match.end()
     if start < len(source):
-        yield start, len(source)
+        yield start, len(source), source[start:]
 
 
 @dataclass(slots=True)
@@ -72,6 +81,21 @@ class LineCache:
         self.count = self.hits = 0
         self.by_text = defaultdict(list)
         self.moves = []
+        self.rows = []
+        self.skip = 0
+        self.index = 0
+
+    def collect(self, start, stop):
+        """Recover the half-open token range only for an invalidated caller."""
+        first, left = start
+        last, right = stop
+        if first == last:
+            return self.rows[first][left:right]
+        result = self.rows[first][left:]
+        for i in range(first + 1, last):
+            result.extend(self.rows[i])
+        result.extend(self.rows[last][:right])
+        return result
 
     def rollback(self):
         for origin, offset, number in self.moves:
@@ -79,39 +103,57 @@ class LineCache:
         self.moves.clear()
 
     def scan(self, source, previous):
-        for number, (start, end) in enumerate(line_spans(source), 1):
-            text = source[start:end]
+        for number, (start, end, text) in enumerate(line_spans(source), 1):
             rows = self.by_text[text]
             old = previous.by_text.get(text)
             if not old:
                 origin = Origin(start, number)
                 tokens = []
+                row = origin, tokens
                 # Keep diagnostics lazy: a syntax error can precede a bad token.
                 for token in compiler_line(source, start, end, number, make_token=origin.token):
                     tokens.append(token)
-                    yield token
+                    if self.skip:
+                        self.skip -= 1
+                    else:
+                        self.index = len(tokens) - 1
+                        yield token
             else:
                 self.hits += 1
                 # Each occurrence owns a separate origin, even for identical lines.
                 if len(rows) < len(old):
-                    origin, tokens = old[len(rows)]
+                    row = old[len(rows)]
+                    origin, tokens = row
                     if origin.offset != start or origin.number != number:
                         self.moves.append((origin, origin.offset, origin.number))
                         origin.offset, origin.number = start, number
                 else:
                     origin = Origin(start, number)
                     tokens = [RelativeToken(t.kind, t.text, t.column, origin) for t in old[0][1]]
-                yield from tokens
-            rows.append((origin, tokens))
+                    row = origin, tokens
+                # A matching body can span thousands of cached lines. Advance
+                # by token count without visiting the individual tokens.
+                size = len(tokens)
+                i = self.skip
+                while i < size:
+                    self.skip = 0
+                    self.index = i
+                    yield tokens[i]
+                    i += 1 + self.skip
+                self.skip = i - size
+            self.rows.append(tokens)
+            rows.append(row)
             self.count += 1
 
 
 class DeclarationReader(Reader):
-    def __init__(self, source, tokens, previous):
+    def __init__(self, source, tokens, previous, lines):
         super().__init__(source, {}, tokens)
         self.old_headers, self.old_bodies = previous
         self.headers, self.spans = {}, {}
         self.hits = []
+        self.lines = lines
+        self.deferred = {}
 
     def header(self):
         first = self.current
@@ -135,11 +177,14 @@ class DeclarationReader(Reader):
         opening = self.current
         old = self.old_bodies.get(name)
         if old and opening and self.source.startswith(old[0], opening.start):
-            # Keep tokens from this revision for dependency-driven reparsing.
-            # Both braces match, so the enclosed token count is unchanged.
-            text, count, leading = old
-            self.bodies[name] = list(islice(self.tokens, count))
+            # Exact text through the closing brace fixes the token count.
+            # Keep coordinates in this revision, never old token references.
+            _, count, leading = old
+            lines = self.lines
+            start = (lines.count, lines.index + 1)
+            lines.skip = count
             self.current = next(self.tokens)
+            self.deferred[name] = start, (lines.count, lines.index)
             end = self.take('}').start
             self.spans[name] = old
             return opening.start + leading, end
@@ -185,7 +230,8 @@ class Session:
     def compile(self, source):
         if source == self._source and self._code is not None:
             return Build(self._code, (), tuple(self._keys), (), False, 0,
-                         self._lines.count, tuple(self._keys))
+                         self._lines.count, tuple(self._keys),
+                         sum(span[1] for span in self._declarations[1].values()))
         lines = LineCache()
         try:
             return self._compile(source, lines)
@@ -194,11 +240,17 @@ class Session:
                 lines.rollback()
 
     def _compile(self, source, lines):
-        reader = DeclarationReader(source, lines.scan(source, self._lines), self._declarations)
+        reader = DeclarationReader(source, lines.scan(source, self._lines), self._declarations, lines)
         declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
         dirty = invalidate(self._keys, current, self._records)
         reuse = {k: v for k, v in self._records.items() if k not in dirty}
+        skipped = 0
+        for name, bounds in reader.deferred.items():
+            if name in reuse:
+                skipped += reader.spans[name][1]
+            else:
+                reader.bodies[name] = lines.collect(*bounds)
         records = {}
         try:
             entry = build_ir(source, *declarations, reuse=reuse, record=records)
@@ -212,9 +264,10 @@ class Session:
         result = Build(code, tuple(n for n in current if n not in reuse),
                        tuple(n for n in current if n in reuse),
                        tuple(n for n in self._keys if n not in current), emitted,
-                       lines.count - lines.hits, lines.hits, tuple(reader.hits))
+                       lines.count - lines.hits, lines.hits, tuple(reader.hits), skipped)
         # Commit only after every body (including unused helpers) and emission succeeded.
         lines.moves.clear()
+        lines.rows.clear()
         self._declarations = reader.headers, reader.spans
         self._lines = lines
         self._keys, self._records = current, records
@@ -233,7 +286,8 @@ def main():
             response = dict(ok=True, rebuilt=result.rebuilt, reused=result.reused,
                             removed=result.removed, emitted=result.emitted,
                             lexed_lines=result.lexed_lines, reused_lines=result.reused_lines,
-                            reused_declarations=result.reused_declarations)
+                            reused_declarations=result.reused_declarations,
+                            skipped_body_tokens=result.skipped_body_tokens)
             if request.get('code', True):
                 response['code'] = result.code
         except (ValueError, RecursionError) as error:

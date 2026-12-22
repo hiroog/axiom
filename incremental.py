@@ -1,6 +1,6 @@
 """Incremental Python auto builds. One process owns the last good revision."""
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 import json
 from operator import itemgetter
@@ -123,7 +123,7 @@ class LineCache:
             origin.offset, origin.number = offset, number
         self.moves.clear()
 
-    def scan(self, source, previous, spans=None):
+    def scan(self, source, previous, spans=None, *, available=None):
         if spans is None:
             spans = line_spans(source)
         for number, span in enumerate(spans, 1):
@@ -146,8 +146,11 @@ class LineCache:
             else:
                 self.hits += 1
                 # Each occurrence owns a separate origin, even for identical lines.
-                if len(rows) < len(old):
-                    row = old[len(rows)]
+                # A local rebuild borrows only its share of each text bucket.
+                # Other identical lines still need independent token origins.
+                limit = len(old) if available is None else available[text]
+                if len(rows) < limit:
+                    row = old[len(rows)] if available is None else old[-limit + len(rows)]
                     origin, tokens = row
                     if origin.offset != start or origin.number != number:
                         self.moves.append((origin, origin.offset, origin.number))
@@ -247,13 +250,31 @@ def invalidate(previous, current, records):
     return dirty
 
 
+@dataclass(slots=True)
+class Pending:
+    name: str
+    left: int
+    stop: int
+    source: str
+    counts: Counter
+
+    @property
+    def delta(self):
+        return len(self.source) - (self.stop - self.left)
+
+
+# For large bodies covering most of the file, maintaining a second set
+# of line counts can cost more than walking the remaining lines.
+LARGE_FUNCTION_LINES = 256
+
+
 class Session:
     def __init__(self):
         self._lines = LineCache()
         self._declarations = {}, {}
         self._keys = {}
         self._functions = {}
-        self._isolated = {}
+        self._isolated = []
         self._pending = None
         self._records = {}
         self._source = self._entry = self._code = None
@@ -264,16 +285,14 @@ class Session:
             raise ValueError('edit requires a successful initial compile')
         size = len(self._source)
         if self._pending:
-            _, old_line, new_line = self._pending
-            size += len(new_line) - len(old_line)
+            size += self._pending.delta
         if type(start) is not int or type(end) is not int or not 0 <= start <= end <= size:
             raise ValueError('expected integer offsets 0 <= start <= end <= source length')
         if not isinstance(text, str):
             raise ValueError('expected edit text to be a string')
-        if '\r' not in text and '\n' not in text:
-            result = self._local_edit(start, end, text)
-            if result is not None:
-                return result
+        result = self._local_edit(start, end, text)
+        if result is not None:
+            return result
         old = self._materialize()
         if end - start == len(text) and old.startswith(text, start):
             return self._unchanged()
@@ -286,8 +305,8 @@ class Session:
     def _materialize(self):
         if not self._pending:
             return self._source
-        left, original, line = self._pending
-        return self._source[:left] + line + self._source[left + len(original):]
+        part = self._pending
+        return self._source[:part.left] + part.source + self._source[part.stop:]
 
     def _unchanged(self):
         return Build(self._code, (), tuple(self._keys), (), False, 0,
@@ -300,34 +319,31 @@ class Session:
         return self._update(source, None)
 
     def _local_edit(self, start, end, text):
-        # Only one replacement line is held against the last full snapshot.
-        # The original line index remains valid up to and including its start.
-        spans = self._lines.spans
-        i = bisect_right(spans, self._pending[0] if self._pending else start,
-                         key=itemgetter(0)) - 1
-        left, right, original = spans[i]
-        line = self._pending[2] if self._pending else original
-        if not left <= start <= end <= left + len(line):
-            return None
-        if end - start == len(text) and line.startswith(text, start - left):
-            return self._unchanged()
-        # The complete function must occupy this line alone. Keep both braces
-        # intact so no declaration outside the line can change meaning.
-        name = self._isolated.get(i)
-        if name is None:
-            return None
-        sig = self._functions[name]
-        body = self._declarations[1][name][0]
-        close = sig.body_end + len(line) - len(original)
-        opening = close - len(body) + 1
+        # All coordinates outside the active function refer to the snapshot.
+        # Switch back to a full update when the edit leaves that function.
+        part = self._pending
+        if part:
+            name = part.name
+        else:
+            index = bisect_right(self._isolated, start, key=itemgetter(0)) - 1
+            if index < 0:
+                return None
+            left, stop, name, first, after = self._isolated[index]
+        close = self._functions[name].body_end + (part.delta if part else 0)
+        opening = close - len(self._declarations[1][name][0]) + 1
         if not opening < start <= end <= close:
             return None
-        changed = line[:start-left] + text + line[end-left:]
-        stop = spans[i+1][0] if i+1 < len(spans) else len(self._source)
-        local = changed + self._source[right:stop]
+        if not part:
+            counts = Counter(row[2] for row in self._lines.spans[first:after])
+            part = Pending(name, left, stop, self._source[left:stop], counts)
+        a, b = start - part.left, end - part.left
+        if b - a == len(text) and part.source.startswith(text, a):
+            return self._unchanged()
+        local = part.source[:a] + text + part.source[b:]
         cache = LineCache()
-        reader = DeclarationReader(local, cache.scan(local, LineCache()), self._declarations, cache)
         try:
+            tokens = cache.scan(local, self._lines, available=part.counts)
+            reader = DeclarationReader(local, tokens, self._declarations, cache)
             table = read_table(reader)
             if tuple(table) != (name,):
                 return None
@@ -345,17 +361,30 @@ class Session:
         except (ValueError, RecursionError):
             # Re-run with global coordinates for canonical diagnostics.
             return None
+        finally:
+            # Local positions are temporary, even after successful parsing.
+            cache.rollback()
         emitted = entry is not self._entry
         code = emit(entry.optimize(), 'auto', 1024) if emitted else self._code
         skipped = sum(span[1] for n, span in self._declarations[1].items() if n != name)
+        counts = Counter({t: len(rows) for t, rows in cache.by_text.items()})
+        total = self._lines.count - part.counts.total() + cache.count
+        lexed = cache.count - cache.hits
         result = Build(code, () if name in reuse else (name,),
                        tuple(n for n in current if n in reuse), (), emitted,
-                       1, self._lines.count - 1, tuple(current), skipped)
-        # Publish only after successful emission. A complete function line
-        # is unique by name, so its cache key has exactly one occurrence.
-        del self._lines.by_text[line]
-        self._lines.by_text[changed] = cache.by_text[changed]
-        self._pending = left, original, changed
+                       lexed, total - lexed, tuple(current), skipped)
+        # Publish after emission. Only the touched buckets can change size.
+        for t, count in part.counts.items():
+            if count > counts[t]:
+                bucket = self._lines.by_text[t]
+                del bucket[counts[t] - count:]
+                if not bucket:
+                    del self._lines.by_text[t]
+        for t, rows in cache.by_text.items():
+            if len(rows) > part.counts[t]:
+                self._lines.by_text[t].extend(rows[part.counts[t]:])
+        self._lines.count = total
+        self._pending = Pending(name, part.left, part.stop, local, counts)
         self._declarations[1][name] = reader.spans[name]
         self._keys, self._records = current, records
         self._entry, self._code = entry, code
@@ -401,14 +430,20 @@ class Session:
         lines.rows.clear()
         self._functions = declarations[0]
         called = {child for _, children, _ in records.values() for child in children}
-        self._isolated = {}
+        self._isolated = []
         for name, sig in self._functions.items():
-            index = sig.line - 1
-            left, right, line = lines.spans[index]
-            if (name not in called and sig.body_end < right
-                    and not line[:sig.column-1].strip()
-                    and not line[sig.body_end-left+1:].strip()):
-                self._isolated[index] = name
+            if name in called:
+                continue
+            first = sig.line - 1
+            left, _, head = lines.spans[first]
+            after = bisect_right(lines.spans, sig.body_end, key=itemgetter(0))
+            length = after - first
+            if length >= LARGE_FUNCTION_LINES and length * 2 > lines.count:
+                continue
+            last, _, tail = lines.spans[after - 1]
+            if not head[:sig.column-1].strip() and not tail[sig.body_end-last+1:].strip():
+                stop = lines.spans[after][0] if after < lines.count else len(source)
+                self._isolated.append((left, stop, name, first, after))
         self._pending = None
         self._declarations = reader.headers, reader.spans
         self._lines = lines

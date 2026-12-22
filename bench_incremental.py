@@ -21,6 +21,11 @@ def long_suffix(size=2000):
     return ['fn main(x:int){x+1}' + suffix, 'fn main(x:int){x+10}' + suffix]
 
 
+def multiline(size):
+    src = long_suffix(size)[0]
+    return src.replace('{x+1}', '{\n    let y=x+1\n    y*2\n}')
+
+
 def measure(versions, repeats=31):
     session = Session()
     session.compile(versions[-1])
@@ -85,6 +90,10 @@ def benchmark_edits():
             ('long suffix', long, long.index('+1') + 1, '1', '10'),
             ('long prefix', long, long.index('x+1999') + 2, '1999', '2000')]:
         print(name, *measure_edit(src, offset, old, new), sep=',')
+    for size in (200, 2000, 8000):
+        src = multiline(size)
+        print(f'multiline {size} bindings',
+              *measure_edit(src, src.index('+1') + 1, '1', '10'), sep=',')
     for size in (200, 8000):
         src = long_suffix(size)[0]
         print(f'suffix {size} bindings', *measure_edit(src, src.index('+1') + 1, '1', '10'),

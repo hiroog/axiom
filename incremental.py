@@ -1,7 +1,9 @@
 """Incremental Python auto builds. One process owns the last good revision."""
+from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 import json
+from operator import itemgetter
 import re
 import sys
 
@@ -47,6 +49,24 @@ def line_spans(source):
         yield start, len(source), source[start:]
 
 
+def edited_spans(previous, source, start, end, delta):
+    """Resplit only complete lines around the splice, including possible CRLF joins."""
+    # Include the previous character in case a new LF pairs with an old CR.
+    first = bisect_right(previous, max(0, start - 1), key=itemgetter(0)) - 1
+    after = bisect_right(previous, end, key=itemgetter(0))
+    left = previous[first][0]
+    right = previous[after][0] + delta if after < len(previous) else len(source)
+    yield from previous[:first]
+    for a, b, text in line_spans(source[left:right]):
+        yield left + a, left + b, text
+    if delta:
+        for i in range(after, len(previous)):
+            a, b, text = previous[i]
+            yield a + delta, b + delta, text
+    else:
+        yield from previous[after:]
+
+
 @dataclass(slots=True)
 class Origin:
     offset: int
@@ -80,6 +100,7 @@ class LineCache:
     def __init__(self):
         self.count = self.hits = 0
         self.by_text = defaultdict(list)
+        self.spans = []
         self.moves = []
         self.rows = []
         self.skip = 0
@@ -102,8 +123,12 @@ class LineCache:
             origin.offset, origin.number = offset, number
         self.moves.clear()
 
-    def scan(self, source, previous):
-        for number, (start, end, text) in enumerate(line_spans(source), 1):
+    def scan(self, source, previous, spans=None):
+        if spans is None:
+            spans = line_spans(source)
+        for number, span in enumerate(spans, 1):
+            start, end, text = span
+            self.spans.append(span)
             rows = self.by_text[text]
             old = previous.by_text.get(text)
             if not old:
@@ -227,20 +252,39 @@ class Session:
         self._records = {}
         self._source = self._entry = self._code = None
 
+    def edit(self, start, end, text):
+        """Replace [start, end) in the last successful source, in Unicode code points."""
+        old = self._source
+        if old is None:
+            raise ValueError('edit requires a successful initial compile')
+        if type(start) is not int or type(end) is not int or not 0 <= start <= end <= len(old):
+            raise ValueError('expected integer offsets 0 <= start <= end <= source length')
+        if not isinstance(text, str):
+            raise ValueError('expected edit text to be a string')
+        if end - start == len(text) and old.startswith(text, start):
+            return self.compile(old)
+        source = old[:start] + text + old[end:]
+        spans = edited_spans(self._lines.spans, source, start, end, len(source) - len(old))
+        return self._update(source, spans)
+
     def compile(self, source):
         if source == self._source and self._code is not None:
             return Build(self._code, (), tuple(self._keys), (), False, 0,
                          self._lines.count, tuple(self._keys),
                          sum(span[1] for span in self._declarations[1].values()))
+        return self._update(source, None)
+
+    def _update(self, source, spans):
         lines = LineCache()
         try:
-            return self._compile(source, lines)
+            return self._compile(source, lines, spans)
         finally:
             if self._lines is not lines:
                 lines.rollback()
 
-    def _compile(self, source, lines):
-        reader = DeclarationReader(source, lines.scan(source, self._lines), self._declarations, lines)
+    def _compile(self, source, lines, spans):
+        tokens = lines.scan(source, self._lines, spans)
+        reader = DeclarationReader(source, tokens, self._declarations, lines)
         declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
         dirty = invalidate(self._keys, current, self._records)
@@ -280,9 +324,17 @@ def main():
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            if not isinstance(request, dict) or not isinstance(request.get('source'), str):
-                raise ValueError('expected a JSON object with a source string')
-            result = session.compile(request['source'])
+            if not isinstance(request, dict) or ('source' in request) == ('edit' in request):
+                raise ValueError('expected exactly one of source or edit')
+            if 'edit' in request:
+                edit = request['edit']
+                if not isinstance(edit, dict) or set(edit) != {'start', 'end', 'text'}:
+                    raise ValueError('expected edit with start, end and text')
+                result = session.edit(edit['start'], edit['end'], edit['text'])
+            else:
+                if not isinstance(request['source'], str):
+                    raise ValueError('expected a source string')
+                result = session.compile(request['source'])
             response = dict(ok=True, rebuilt=result.rebuilt, reused=result.reused,
                             removed=result.removed, emitted=result.emitted,
                             lexed_lines=result.lexed_lines, reused_lines=result.reused_lines,

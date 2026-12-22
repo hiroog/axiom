@@ -1,4 +1,4 @@
-# Axiom 0.50 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.51 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -9,6 +9,8 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 [設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
 
 ## 編集しながら差分コンパイルする
+
+v0.51 では [範囲編集](docs/incremental.md#範囲編集) に対応しました。初回にソースを渡すと、次からは `session.edit(start, end, text)` で変更箇所だけを指定できます。比較は `python bench_incremental.py --edit` で実行できます。
 
 v0.50 では [関数本体のトークン収集](docs/incremental.md#関数本体のトークン収集) を再解析が必要になるまで保留します。省略できたトークン数は `skipped_body_tokens` で確認できます。
 

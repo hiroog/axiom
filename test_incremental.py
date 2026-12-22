@@ -317,3 +317,76 @@ class RelativePositionTests(unittest.TestCase):
         with self.assertRaises(ValueError) as actual:
             session.compile(bad)
         self.assertEqual(str(actual.exception), str(expected.exception))
+
+
+class EditTests(unittest.TestCase):
+    def test_unicode_and_sequential_changes(self):
+        src = (ROOT/'classify.ax').read_text().replace("'9'", "'🙂'")
+        session, full = Session(), Session()
+        self.assertEqual(session.compile(src), full.compile(src))
+        for old, new in [("'A'", "'B'"), ('fn main', '\r\nfn main'),
+                         ('\r\n', ''), ('🙂', '9'), ('9', '9')]:
+            start = src.index(old)
+            result = session.edit(start, start + len(old), new)
+            src = src[:start] + new + src[start + len(old):]
+            self.assertEqual(result, full.compile(src))
+            self.assertEqual(result.code, cold(src))
+        self.assertEqual(session.edit(0, len(src), BASE), full.compile(BASE))
+        self.assertEqual(session.edit(len(BASE), len(BASE), '\n'), full.compile(BASE + '\n'))
+
+    def test_only_split_local_lines(self):
+        from incremental import line_spans
+        from bench_incremental import long_suffix
+        first, second = long_suffix()
+        session = Session()
+        session.compile(first)
+        pos = first.index('+1') + 2
+        with patch('incremental.line_spans', wraps=line_spans) as split:
+            result = session.edit(pos, pos, '0')
+        split.assert_called_once_with(second[:second.index('\n') + 1])
+        self.assertEqual(result.code, cold(second))
+        self.assertEqual(result.reused_lines, 2003)
+
+    def test_splice_every_newline_boundary(self):
+        from incremental import line_spans, edited_spans
+        for old in ('a\r\nb\rc\n', '\r\n\n\r', 'a\nb', 'a\r', '🙂\n\v\f'):
+            spans = list(line_spans(old))
+            for i in range(len(old)+1):
+                for j in range(i, len(old)+1):
+                    for text in ('', '\n', '\r', '\r\n', 'x\ny'):
+                        new = old[:i] + text + old[j:]
+                        actual = edited_spans(spans, new, i, j, len(new)-len(old))
+                        self.assertEqual(list(actual), list(line_spans(new)), (old, i, j, text))
+
+    def test_invalid_edit_keeps_successful_base(self):
+        session = Session()
+        with self.assertRaises(ValueError):
+            session.edit(0, 0, BASE)
+        session.compile(BASE)
+        for args in [(-1, 0, ''), (1, 0, ''), (0, len(BASE)+1, ''), (False, 1, ''),
+                     (0, 1.0, ''), (0, 1, None), (0, len(BASE), '')]:
+            with self.assertRaises(ValueError):
+                session.edit(*args)
+        with self.assertRaises(ValueError) as expected:
+            cold('\r\n' + BASE + '@')
+        with self.assertRaises(ValueError) as actual:
+            session.edit(0, len(BASE), '\r\n' + BASE + '@')
+        self.assertEqual(str(actual.exception), str(expected.exception))
+        offset = BASE.index('* 2') + 2
+        self.assertEqual(session.edit(offset, offset+1, '300').code,
+                         cold(BASE.replace('* 2', '* 300')))
+
+    def test_edit_stream(self):
+        src = 'fn f(n:int){n+1}'
+        pos = src.index('1')
+        edit = dict(start=pos, end=pos+1, text='20')
+        requests = [dict(edit=edit), dict(source=src, code=False), dict(source=src, edit=edit),
+                    dict(edit={}), dict(edit=None), dict(edit=dict(edit, text='@')),
+                    dict(edit=edit), dict(edit=dict(edit, end=pos+2, text='1'), code=False)]
+        out = subprocess.check_output([sys.executable, ROOT/'incremental.py'], text=True,
+                                      input=''.join(json.dumps(r)+'\n' for r in requests))
+        results = list(map(json.loads, out.splitlines()))
+        self.assertEqual([r['ok'] for r in results], [False, True, False, False, False,
+                                                       False, True, True])
+        self.assertEqual(results[-2]['code'], cold(src.replace('1', '20')))
+        self.assertNotIn('code', results[-1])

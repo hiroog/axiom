@@ -499,10 +499,9 @@ class MultilineEditTests(unittest.TestCase):
                 self.assertEqual(len(rows), len(full._lines.by_text[key]))
                 self.assertEqual(len(rows), len({id(origin) for origin, _ in rows}))
 
-    def test_multiline_shared_boundary_and_called_helper(self):
+    def test_multiline_shared_boundary(self):
         for src in ['fn f(x:int){x} fn main(x:int){\nx+1\n}',
-                    'fn main(x:int){\nx+1\n} fn f(x:int){x}',
-                    'fn f(x:int){\nx+1\n}\nfn main(x:int){f(x)}']:
+                    'fn main(x:int){\nx+1\n} fn f(x:int){x}']:
             session = Session()
             session.compile(src)
             pos = src.index('+1') + 1
@@ -521,3 +520,61 @@ class MultilineEditTests(unittest.TestCase):
         update.assert_called_once()
         self.assertEqual(result.code, cold(src.replace('x+299', 'x+400')))
         self.assertEqual(result.rebuilt, ('helper',))
+
+
+class CallerEditTests(unittest.TestCase):
+    def test_diamond_and_repeated_caller_reuse(self):
+        from bench_incremental import diamond
+        src = diamond(300)
+        s, full = Session(), Session()
+        s.compile(src)
+        full.compile(src)
+        with patch.object(s, '_update', side_effect=AssertionError), \
+             patch.object(s, '_materialize', side_effect=AssertionError), \
+             patch.object(s, '_caller_tokens', wraps=s._caller_tokens) as collect:
+            for old, new in [('x+1', 'let y=x+10\r\n    y*2'), ('y*2', 'y*3')]:
+                pos = src.index(old)
+                src = src.replace(old, new, 1)
+                result = s.edit(pos, pos+len(old), new)
+                self.assertEqual(result.rebuilt, ('leaf', 'a', 'b', 'main'))
+                self.assertEqual(result.reused, ('helper',))
+                self.assertEqual(result, full.compile(src))
+                self.assertEqual(result.code, cold(src))
+            self.assertEqual(collect.call_count, 3)
+
+    def test_caller_pipeline_uses_snapshot_offsets(self):
+        s = Session()
+        src = BASE.replace('\n', '\r\n')
+        s.compile(src)
+        pos = src.index('> 0') + 2
+        with patch.object(s, '_update', side_effect=AssertionError):
+            result = s.edit(pos, pos+1, '-100000\r\n')
+            self.assertEqual(result.code, cold(src.replace('> 0', '> -100000\r\n')))
+            self.assertEqual(result.rebuilt, ('positives', 'total', 'doubled', 'main'))
+
+    def test_shared_caller_line_and_cycle_recovery(self):
+        src = 'fn main(x:int){mid(x)} fn mid(x:int){leaf(x)}\nfn leaf(x:int){x+1}'
+        s = Session()
+        s.compile(src)
+        pos = src.index('x+1')
+        changed = src[:pos] + 'x+100}'
+        self.assertEqual(s.edit(pos, pos+3, 'x+100').code, cold(changed))
+        self.assertIsNotNone(s._pending)
+        with self.assertRaises(ValueError) as expected:
+            cold(src[:pos] + 'mid(x)}')
+        with self.assertRaises(ValueError) as actual:
+            s.edit(pos, pos+5, 'mid(x)')
+        self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertEqual(s.edit(pos, pos+5, 'x+1').code, cold(src))
+
+    def test_unused_caller_and_switch(self):
+        src = 'fn a(x:int){b(x)}\nfn b(x:int){x+1}\nfn main(x:int){x}'
+        s = Session()
+        s.compile(src)
+        pos = src.index('+1') + 1
+        result = s.edit(pos, pos+1, '200')
+        self.assertEqual(result.rebuilt, ('a', 'b'))
+        self.assertFalse(result.emitted)
+        src = src.replace('+1', '+200')
+        self.assertEqual(s.edit(len(src)-2, len(src)-1, 'a(x)').code,
+                         cold(src[:-2] + 'a(x)}'))

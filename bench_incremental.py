@@ -21,6 +21,14 @@ def long_suffix(size=2000):
     return ['fn main(x:int){x+1}' + suffix, 'fn main(x:int){x+10}' + suffix]
 
 
+def diamond(size):
+    suffix = long_suffix(size)[0].split('\n', 1)[1]
+    return ('fn leaf(x:int){\n    x+1\n}\n'
+            'fn a(x:int){leaf(x)*2}\n'
+            'fn b(x:int){leaf(x)+3}\n'
+            'fn main(x:int){a(x)+b(x)}\n' + suffix)
+
+
 def multiline(size):
     src = long_suffix(size)[0]
     return src.replace('{x+1}', '{\n    let y=x+1\n    y*2\n}')
@@ -91,6 +99,9 @@ def benchmark_edits():
             ('long prefix', long, long.index('x+1999') + 2, '1999', '2000')]:
         print(name, *measure_edit(src, offset, old, new), sep=',')
     for size in (200, 2000, 8000):
+        src = diamond(size)
+        print(f'diamond {size} bindings',
+              *measure_edit(src, src.index('+1') + 1, '1', '10'), sep=',')
         src = multiline(size)
         print(f'multiline {size} bindings',
               *measure_edit(src, src.index('+1') + 1, '1', '10'), sep=',')

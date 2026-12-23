@@ -595,6 +595,21 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     declared = header.result
     if declared and declared != result:
         raise ValueError(f'{header.line}:{header.column}: {header.name}: declared {declared}, inferred {result}')
+    # Canonicalize simple pure int helpers before inlining, so cold and
+    # incremental callers see exactly the same nodes and expansion costs.
+    if not entry and not header.io and dtype == 'int' and len(names) == len(params):
+        n = len(params)
+        op = nodes[current]
+        if current == n + 1 and op.kind in ('+', '*') and nodes[n].kind == 'literal':
+            left, right = sorted(op.inputs)
+            if left < n and right == n:
+                if op.kind == '*' and nodes[n].integer == 2:
+                    nodes[n:] = [Value('+', 'int', (left, left))]
+                    current = n
+                else:
+                    nodes[current] = replace(op, inputs=(left, right))
+        elif current == n and op.kind in ('+', '*'):
+            nodes[current] = replace(op, inputs=tuple(sorted(op.inputs)))
     return Graph(tuple(nodes), tuple(names.items()), current, len(params))
 
 

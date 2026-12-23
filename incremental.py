@@ -8,7 +8,7 @@ import re
 import sys
 
 from axiom import emit
-from frontend import build_ir, parse_ir
+from frontend import build_ir, parse_body, parse_ir
 from lexer import compiler_line, symbols
 from signatures import Reader, read_table
 
@@ -250,6 +250,26 @@ def invalidate(previous, current, records):
     return dirty
 
 
+def check_leaf(source, sig, tokens):
+    """Parse without following calls. The normal traversal charges this cost."""
+    cost = 0
+
+    def charge(amount=1):
+        nonlocal cost
+        cost += amount
+
+    def reject_call(*args, **kwargs):
+        raise ValueError('requires dependency traversal')
+
+    try:
+        graph = parse_body(source, sig, tokens, False, True, reject_call, charge,
+                           symbols(False), False)
+    except (ValueError, RecursionError):
+        # Let the regular traversal handle new dependencies and diagnostics.
+        return None
+    return graph, (), cost
+
+
 @dataclass(slots=True)
 class Pending:
     name: str
@@ -319,6 +339,24 @@ class Session:
             return self._unchanged()
         return self._update(source, None)
 
+    def _plan(self, source, current, functions, bodies):
+        """Check one changed pure leaf before invalidating its callers."""
+        if len(current) > 1 and self._keys.keys() == current.keys():
+            changed = [n for n in current if current[n] != self._keys[n]]
+            if len(changed) == 1:
+                name = changed[0]
+                sig = functions[name]
+                previous, children, _ = self._records[name]
+                if (name != 'main' and not children and not sig.io and sig.input == 'int'
+                        and current[name][:-1] == self._keys[name][:-1]
+                        and name in bodies and len(bodies[name]) <= 64):
+                    checked = check_leaf(source, sig, bodies[name])
+                    if checked is not None:
+                        if checked[0] == previous:
+                            return {name}, {name: checked}
+                        return invalidate(self._keys, current, self._records), {name: checked}
+        return invalidate(self._keys, current, self._records), {}
+
     def _caller_tokens(self, sig):
         # The edited function occupies separate lines. Caller lines still
         # exist in the snapshot, but their pooled origins may have moved.
@@ -366,7 +404,7 @@ class Session:
                 return None
             current = self._keys.copy()
             current[name] = function_key(local, table[name], len(current) > 1)
-            dirty = invalidate(self._keys, current, self._records)
+            dirty, checked = self._plan(local, current, table, reader.bodies)
             reuse = {k: v for k, v in self._records.items() if k not in dirty}
             callers = part.callers.copy()
             for caller in dirty - {name}:
@@ -376,7 +414,7 @@ class Session:
             functions = self._functions | table
             records = {}
             entry = build_ir(self._source, functions, reader.bodies, symbols(False),
-                             reuse=reuse, record=records, source_overrides={name: local})
+                             reuse=reuse | checked, record=records, source_overrides={name: local})
         except (ValueError, RecursionError):
             # Re-run with global coordinates for canonical diagnostics.
             return None
@@ -422,7 +460,7 @@ class Session:
         reader = DeclarationReader(source, tokens, self._declarations, lines)
         declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
-        dirty = invalidate(self._keys, current, self._records)
+        dirty, checked = self._plan(source, current, declarations[0], reader.bodies)
         reuse = {k: v for k, v in self._records.items() if k not in dirty}
         skipped = 0
         for name, bounds in reader.deferred.items():
@@ -432,7 +470,7 @@ class Session:
                 reader.bodies[name] = lines.collect(*bounds)
         records = {}
         try:
-            entry = build_ir(source, *declarations, reuse=reuse, record=records)
+            entry = build_ir(source, *declarations, reuse=reuse | checked, record=records)
         except (ValueError, RecursionError):
             # Cold traversal preserves the first diagnostic if several limits
             # are crossed in different orders during cached dependency replay.

@@ -578,3 +578,66 @@ class CallerEditTests(unittest.TestCase):
         src = src.replace('+1', '+200')
         self.assertEqual(s.edit(len(src)-2, len(src)-1, 'a(x)').code,
                          cold(src[:-2] + 'a(x)}'))
+
+
+class SemanticEditTests(unittest.TestCase):
+    def test_equivalent_diamond_skips_callers_and_emission(self):
+        src = ('fn f(x:int){x*2}\nfn a(x:int){f(x)+1}\n'
+               'fn b(x:int){f(x)*3}\nfn main(x:int){a(x)+b(x)}')
+        for local in (True, False):
+            s = Session()
+            original = s.compile(src)
+            pos = src.index('x*2')
+            current = src
+            for expr, cost in [('x+x', 1), ('2*x', 2), ('x*2', 2)]:
+                current = current[:pos] + expr + current[pos+3:]
+                with patch('incremental.emit', side_effect=AssertionError), \
+                     patch('frontend.parse_body', side_effect=AssertionError), \
+                     patch.object(s, '_caller_tokens', side_effect=AssertionError):
+                    result = s.edit(pos, pos+3, expr) if local else s.compile(current)
+                self.assertEqual(result.rebuilt, ('f',))
+                self.assertEqual(result.reused, ('a', 'b', 'main'))
+                self.assertFalse(result.emitted)
+                self.assertEqual(result.code, original.code)
+                self.assertEqual(result.code, cold(current))
+                self.assertEqual(s._records['f'][2], cost)
+            changed = s.edit(pos, pos+3, 'x*3')
+            self.assertEqual(changed.rebuilt, ('f', 'a', 'b', 'main'))
+            self.assertEqual(changed.code, cold(src.replace('x*2', 'x*3')))
+
+    def test_commutation_and_noncommuting_subtraction(self):
+        s = Session()
+        def run(expr):
+            src = 'fn f(x:int,y:int){' + expr + '} fn main(x:int){f(x,3)}'
+            result = s.compile(src)
+            self.assertEqual(result.code, cold(src))
+            return result
+        run('x+y')
+        self.assertEqual(run('y+x').rebuilt, ('f',))
+        run('x-y')
+        self.assertEqual(run('y-x').rebuilt, ('f', 'main'))
+
+    def test_new_call_is_recorded_even_when_value_matches(self):
+        src = 'fn g(x:int){x+x}\nfn f(x:int){x*2}\nfn main(x:int){f(x)}'
+        s = Session()
+        s.compile(src)
+        edited = src.replace('x*2', 'g(x)')
+        self.assertEqual(s.compile(edited).rebuilt, ('f', 'main'))
+        changed = edited.replace('x+x', 'x+1')
+        result = s.compile(changed)
+        self.assertEqual(result.rebuilt, ('g', 'f', 'main'))
+        self.assertEqual(result.code, cold(changed))
+
+    def test_exclude_io_and_i32_and_signature_changes(self):
+        for src in ['fn f(x:int) !io {x*2} fn main(x:int) !io {f(x)}',
+                    'fn f(x:i32){x*2} fn main(x:i32){f(x)}']:
+            s = Session()
+            s.compile(src)
+            edited = src.replace('x*2', 'x+x')
+            result = s.compile(edited)
+            self.assertEqual(result.rebuilt, ('f', 'main'))
+            self.assertEqual(result.code, cold(edited))
+        s = Session()
+        s.compile('fn f(x:int){x*2} fn main(x:int){f(x)}')
+        with self.assertRaisesRegex(ValueError, 'requires !io'):
+            s.compile('fn f(x:int) !io {x+x} fn main(x:int){f(x)}')

@@ -89,9 +89,19 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
 
 
+def semantic_source(size):
+    terms = '+'.join(f'double(x+{i})' for i in range(size))
+    return 'fn double(x:int){x*2}\nfn main(x:int){' + terms + '}'
+
+
 def benchmark_edits():
     base = source(None)
     print('change,session_compile_ms,session_edit_ms')
+    for size in (1, 32, 128):
+        src = semantic_source(size)
+        for expr in ('x+x', 'x*3'):
+            print(f'{size} calls to {expr}',
+                  *measure_edit(src, src.index('x*2'), 'x*2', expr), sep=',')
     long = long_suffix()[0]
     for name, src, offset, old, new in [
             ('helper', base, base.index('n*6+0') + 4, '0', '1'),

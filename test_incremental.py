@@ -1001,3 +1001,70 @@ class BatchEditTests(unittest.TestCase):
         self.assertFalse(bad['ok'])
         self.assertEqual(final['reused'], ['main'])
         self.assertNotIn('code', final)
+
+
+class ConditionalEditTests(unittest.TestCase):
+    def test_abs_and_adjacent_cut(self):
+        from axiom import compile_fn
+        prefix = 'fn abs(x:int){'
+        suffix = '}\nfn main(n:int){abs(n)}'
+        for ranged in (True, False):
+            old = 'if x<0 {0-x} else {x}'
+            s = Session()
+            first = s.compile(prefix+old+suffix)
+            for expr in ('if x>=0 {x} else {0-x}', 'if x<=-1 {0-x} else {x}',
+                         'if x> -1 {x} else {0-x}'):
+                src = prefix+expr+suffix
+                with patch('incremental.emit', side_effect=AssertionError):
+                    r = (s.edit(len(prefix), len(prefix)+len(old), expr)
+                         if ranged else s.compile(src))
+                self.assertEqual(r.rebuilt, ('abs',))
+                self.assertFalse(r.emitted)
+                self.assertEqual(first.code, cold(src))
+                fn = compile_fn(parse_ir(src).optimize(), 'auto')
+                for x in (-(2**180), -1, 0, 1, 2**180):
+                    self.assertEqual(fn(x), abs(x))
+                old = expr
+
+    def test_slot_remapping_and_nested_branches(self):
+        from axiom import compile_fn
+        prefix = 'fn pick(a:int,b:int,c:int,d:int){'
+        suffix = '} fn main(x:int){pick(x,3,7,11)}'
+        left = 'if a<b {if c!=a {c-d} else {a}} else {d+b}'
+        right = 'if b<=a {d+b} else {if a==c {a} else {c-d}}'
+        s = Session()
+        first = s.compile(prefix+left+suffix)
+        src = prefix+right+suffix
+        self.assertEqual(s.compile(src).reused, ('main',))
+        self.assertEqual(first.code, cold(src))
+        fn = compile_fn(parse_ir(src).optimize(), 'auto')
+        for x in (-10, 2, 3, 4, 7):
+            self.assertEqual(fn(x), -4 if x < 3 else 14)
+
+    def test_boundary_mismatch_and_extremes(self):
+        from axiom import compile_fn
+        s = Session()
+        for k in (-2147483648, 0, 2147483647):
+            def source(op, a, b):
+                return (f'fn f(x:int){{if x {op} {k} {{{a}}} else {{{b}}}}}'
+                        ' fn main(n:int){f(n)}')
+            s.compile(source('<=', 1, 2))
+            result = s.compile(source('>', 2, 1))
+            self.assertFalse(result.emitted)
+            src = source('>=', 2, 1)
+            self.assertEqual(s.compile(src).rebuilt, ('f', 'main'))
+            fn = compile_fn(parse_ir(src).optimize(), 'auto')
+            self.assertEqual([fn(x) for x in (k-1, k, k+1)], [1, 2, 2])
+
+    def test_io_not_reused_and_bad_branch_diagnosed(self):
+        s = Session()
+        src = 'fn f(x:int) !io {if x<0 {1} else {2}} fn main(n:int) !io {f(n)}'
+        s.compile(src)
+        edited = src.replace('x<0 {1} else {2}', 'x>=0 {2} else {1}')
+        self.assertEqual(s.compile(edited).rebuilt, ('f', 'main'))
+        bad = src.replace('{1}', '{missing}')
+        with self.assertRaises(ValueError) as expected:
+            cold(bad)
+        with self.assertRaises(ValueError) as actual:
+            s.compile(bad)
+        self.assertEqual(str(actual.exception), str(expected.exception))

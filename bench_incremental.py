@@ -85,6 +85,14 @@ def paired_changes(size, balanced):
     return [src, src.replace('x+5', 'x+105').replace('x+2', 'x+102' if balanced else 'x+103')]
 
 
+def conditional_changes(size, equivalent):
+    terms = '+'.join(f'abs(n+{i})' for i in range(size))
+    expr = 'if x<0 {0-x} else {x}'
+    src = 'fn abs(x:int){' + expr + '}\nfn main(n:int){' + terms + '}'
+    other = 'if x>=0 {x} else {0-x}' if equivalent else 'if x>=2 {x} else {0-x}'
+    return [src, src.replace(expr, other)]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -96,6 +104,8 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
     for size in (1, 32, 128):
         for balanced in (True, False):
+            print(f'conditional {size} equivalent={balanced}',
+                  *measure(conditional_changes(size, balanced)), sep=',')
             print(f'paired {size} balanced={balanced}',
                   *measure(paired_changes(size, balanced)), sep=',')
 

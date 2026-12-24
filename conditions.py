@@ -153,6 +153,39 @@ def parse_if(source, pos, resolve, nodes):
     return tree, tuple(slots), pos
 
 
+def canonical_condition(tree, inputs):
+    """Normalize equivalent integer tests independently of branch visit order."""
+    ordered = tuple(sorted(inputs))
+    positions = {value: i for i, value in enumerate(ordered)}
+    slots = tuple(positions[value] for value in inputs)
+
+    def visit(t):
+        kind = t[0]
+        if kind == 'ref':
+            return ('ref', slots[t[1]])
+        if kind == 'lit':
+            return t
+        if kind != 'if':
+            return (kind, visit(t[1]), visit(t[2]))
+        _, left, op, right, yes, no = t
+        left = slots[left]
+        if isinstance(right, tuple):
+            other = slots[right[1]]
+            if left > other:
+                left, other = other, left
+                op = FLIP[op]
+            right = ('ref', other)
+        if op in ('>=', '>', '!='):
+            op = NEGATE[op]
+            yes, no = no, yes
+        # Keep the literal representable even when the tested int is unbounded.
+        if op == '<=' and isinstance(right, int) and right < MAX:
+            op, right = '<', right + 1
+        return ('if', left, op, right, visit(yes), visit(no))
+
+    return visit(tree), ordered
+
+
 def restrict(domain, op, k):
     """Intersect a closed integer interval with one fact, preserving holes."""
     lo, hi, excluded = domain

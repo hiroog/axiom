@@ -183,7 +183,34 @@ def canonical_condition(tree, inputs):
             op, right = '<', right + 1
         return ('if', left, op, right, visit(yes), visit(no))
 
-    return visit(tree), ordered
+    normalized = visit(tree)
+    _, left, _, right, yes, no = normalized
+    if (yes[0] != 'if' and no[0] != 'if' and yes != no
+            and right != ('ref', left)):
+        return normalized, ordered
+
+    # Only facts established inside this expression apply to every caller.
+    reduced = simplify(normalized, {})
+    if reduced == normalized:
+        return normalized, ordered
+
+    def references(t):
+        if t[0] == 'ref':
+            yield t[1]
+        elif t[0] == 'if':
+            yield t[1]
+            if isinstance(t[3], tuple):
+                yield t[3][1]
+            yield from references(t[4])
+            yield from references(t[5])
+        elif t[0] != 'lit':
+            yield from references(t[1])
+            yield from references(t[2])
+
+    # A discarded branch may have been the only reader of an input.
+    live = sorted(set(references(reduced)))
+    slots = {old: new for new, old in enumerate(live)}
+    return visit(reduced), tuple(ordered[i] for i in live)
 
 
 def restrict(domain, op, k):

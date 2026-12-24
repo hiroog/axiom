@@ -689,3 +689,70 @@ class PolynomialEditTests(unittest.TestCase):
             self.assertTrue(all(-(1<<31) <= v.integer < 1<<31 for v in graph.values))
             fn = compile_fn(graph.optimize(), 'auto')
             self.assertEqual(fn(1 << 100), expected(1 << 100))
+
+
+class BindingEditTests(unittest.TestCase):
+    def test_equivalent_bindings_across_updates(self):
+        for ranged in (False, True):
+            s = Session()
+            prefix = 'fn square(x:int){'
+            suffix = '}\nfn main(x:int){square(x)+square(x+1)}'
+            old = 'x*x+2*x+1'
+            initial = s.compile(prefix + old + suffix)
+            for body in ('let y=x+1; y*y', 'let plus=x+1\r\nlet z=plus\r\nz*z',
+                         'let unused=x*7; let y=x+1; y*y', '(x+1)*(x+1)'):
+                src = prefix + body + suffix
+                with patch('incremental.emit', side_effect=AssertionError), \
+                     patch.object(s, '_caller_tokens', side_effect=AssertionError):
+                    result = (s.edit(len(prefix), len(prefix)+len(old), body)
+                              if ranged else s.compile(src))
+                self.assertEqual(result.rebuilt, ('square',))
+                self.assertEqual(result.reused, ('main',))
+                self.assertFalse(result.emitted)
+                self.assertEqual(initial.code, cold(src))
+                graph = s._records['square'][0]
+                self.assertEqual(graph.names, (('x', 0),))
+                old = body
+            changed = s.compile(prefix + 'let y=x+2; y*y' + suffix)
+            self.assertEqual(changed.rebuilt, ('square', 'main'))
+            self.assertTrue(changed.emitted)
+
+    def test_invalid_unused_binding_and_recovery(self):
+        s = Session()
+        src = 'fn f(x:int){x}\nfn main(x:int){f(x)}'
+        s.compile(src)
+        pos = src.index('{') + 1
+        for bad in ('let unused=missing; ', 'let x=0; ', 'let y=x; let y=1; '):
+            with self.assertRaises(ValueError) as expected:
+                cold(src[:pos]+bad+src[pos:])
+            with self.assertRaises(ValueError) as actual:
+                s.edit(pos, pos, bad)
+            self.assertEqual(str(actual.exception), str(expected.exception))
+        result = s.edit(pos, pos, 'let unused=x*3; ')
+        self.assertFalse(result.emitted)
+        self.assertEqual(s._records['f'][2], 2)
+
+    def test_preserve_trace_and_dependency(self):
+        s = Session()
+        src = 'fn f(a:[i32]) !io {a.sum()} fn main(a:[i32]) !io {f(a)}'
+        s.compile(src)
+        edited = src.replace('a.sum()', 'let unused=a.trace(); a.sum()')
+        result = s.compile(edited)
+        self.assertEqual(result.rebuilt, ('f', 'main'))
+        self.assertEqual(result.code, cold(edited))
+        self.assertEqual(sum(v.kind == 'trace' for v in parse_ir(edited).values), 1)
+        src = 'fn g(x:int){x+1}\nfn f(x:int){x}\nfn main(x:int){f(x)}'
+        s.compile(src)
+        result = s.compile(src.replace('{x}', '{let unused=g(x); x}'))
+        self.assertEqual(result.rebuilt, ('f', 'main'))
+        self.assertEqual(s._records['f'][1], ('g',))
+
+    def test_degree_limit_keeps_original_graph_and_bindings(self):
+        from axiom import compile_fn
+        src = ('fn f(x:int){let a=x*x; let b=a*a; let c=b*b; let d=c*c; '
+               'let e=d*d; e*e} fn main(x:int){f(x)}')
+        s = Session()
+        s.compile(src)
+        graph = s._records['f'][0]
+        self.assertIn('e', dict(graph.names))
+        self.assertEqual(compile_fn(parse_ir(src).optimize(), 'auto')(7), 7**64)

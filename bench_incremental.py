@@ -104,7 +104,7 @@ def benchmark_edits():
                   *measure_edit(src, src.index('x*2'), 'x*2', expr), sep=',')
         square = '(x+1)*(x+1)'
         src = src.replace('double', 'square').replace('x*2', square)
-        for expr in ('x*x+2*x+1', 'x*x+2*x+2'):
+        for expr in ('x*x+2*x+1', 'x*x+2*x+2', 'let y=x+1; y*y', 'let y=x+2; y*y'):
             print(f'{size} square calls to {expr}',
                   *measure_edit(src, src.index(square), square, expr), sep=',')
     long = long_suffix()[0]

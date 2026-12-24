@@ -501,14 +501,14 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         return index
 
     ranges = {}
+    offsets = {}
     analyzed = 0
 
-    def caller_ranges():
+    def analyze_prefix():
         nonlocal analyzed
         while analyzed < len(nodes):
-            analyze_scalar_node(analyzed, nodes[analyzed], ranges)
+            analyze_scalar_node(analyzed, nodes[analyzed], ranges, offsets)
             analyzed += 1
-        return ranges
 
     def inline(callee, args):
         charge()
@@ -676,8 +676,11 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
 
     def conditional(tree, inputs, emit=append):
         if pure_helper and token_count <= 64:
-            facts = caller_ranges() if len(nodes) <= 64 and (calls or emit is intern) else None
-            tree, inputs = canonical_condition(tree, inputs, facts)
+            if len(nodes) <= 64:
+                analyze_prefix()
+                tree, inputs = canonical_condition(tree, inputs, ranges, offsets)
+            else:
+                tree, inputs = canonical_condition(tree, inputs)
             if tree[0] != 'if':
                 return reduced_branch(tree, inputs, emit)
         return emit(Value('if', 'int', inputs, condition=tree))

@@ -58,3 +58,39 @@ class ValueRanges(unittest.TestCase):
                 if not OPS[first](a, b):
                     expected = 4
                 self.assertEqual(fast((a, b)), expected)
+
+
+class OffsetTests(unittest.TestCase):
+    def test_all_comparisons_and_directions(self):
+        for op, shift in product(OPS, (-3, 0, 4)):
+            with self.subTest(op=op, shift=shift):
+                src = ('fn main(x:int){let a=5+x; let b=x+10; '
+                       f'let c=b-{5-shift}; if a{op}c {{1}} else {{0}}}}')
+                p = parse(src)
+                self.assertEqual(comparisons(p, 'staged'), 1)
+                self.assertEqual(comparisons(p), 0)
+                fn = compile_fn(p, 'auto')
+                for x in (-2**240, -1, 0, 1, 2**240):
+                    self.assertEqual(fn(x), int(OPS[op](x+5, x+5+shift)))
+
+    def test_nested_opaque_base_and_computed_constant(self):
+        p = parse('fn main(x:int){let a=x*x; let k=2*3; let b=a+k; '
+                  'if x<0 {if b>a {11} else {22}} else {if a>=b {33} else {44}}}')
+        self.assertEqual(comparisons(p), 1)
+        fn = compile_fn(p, 'auto')
+        self.assertEqual([fn(x) for x in (-2**240, 0, 2**240)], [11, 44, 44])
+
+    def test_distinct_bases_and_reverse_subtraction(self):
+        for expr in ('1-x', 'y+1', 'x+y', 'x-y', 'x*2'):
+            with self.subTest(expr=expr):
+                p = parse('fn main(x:int,y:int){let z='+expr+'; if z>x {1} else {0}}')
+                self.assertEqual(comparisons(p), 1)
+                fast, ref = (compile_fn(p, mode) for mode in ('auto', 'staged'))
+                for args in product((-2**180, -1, 0, 1, 2**180), repeat=2):
+                    self.assertEqual(fast(args), ref(args))
+
+    def test_analysis_budget_fallback(self):
+        body = 'let k0=2;' + ''.join(f'let k{i+1}=k{i}*k{i};' for i in range(8))
+        p = parse('fn main(x:int){'+body+'let y=x+k8; if y>x {1} else {0}}')
+        self.assertEqual(comparisons(p), 1)
+        self.assertEqual(compile_fn(p, 'auto')(-2**300), 1)

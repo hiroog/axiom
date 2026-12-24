@@ -332,6 +332,32 @@ class Session:
             spans = edited_spans(self._lines.spans, source, start, end, len(source) - len(old))
         return self._update(source, spans)
 
+    def edit_many(self, edits):
+        """Apply non-overlapping edits in last-successful-source coordinates."""
+        if self._source is None:
+            raise ValueError('edits require a successful initial compile')
+        if not isinstance(edits, list) or not edits:
+            raise ValueError('expected a nonempty list of edits')
+        old = self._materialize()
+        for edit in edits:
+            if not isinstance(edit, dict) or set(edit) != {'start', 'end', 'text'}:
+                raise ValueError('expected edit with start, end and text')
+            start, end = edit['start'], edit['end']
+            if (type(start) is not int or type(end) is not int
+                    or not 0 <= start <= end <= len(old) or not isinstance(edit['text'], str)):
+                raise ValueError('invalid edit range or text')
+        parts = []
+        cursor = 0
+        previous = -1
+        for edit in sorted(edits, key=itemgetter('start')):
+            start = edit['start']
+            if start < cursor or start == previous:
+                raise ValueError('edits must not overlap or share a start offset')
+            parts.extend((old[cursor:start], edit['text']))
+            previous, cursor = start, edit['end']
+        parts.append(old[cursor:])
+        return self.compile(''.join(parts))
+
     def _materialize(self):
         if not self._pending:
             return self._source
@@ -348,55 +374,42 @@ class Session:
             return self._unchanged()
         return self._update(source, None)
 
-    def _plan(self, source, current, functions, bodies):
-        """Check one changed pure helper before invalidating its callers."""
-        if len(current) > 1 and self._keys.keys() == current.keys():
-            changed = [n for n in current if current[n] != self._keys[n]]
-            if len(changed) == 1:
-                name = changed[0]
-                sig = functions[name]
-                previous = self._records[name][0]
-                if (name != 'main' and not sig.io and sig.input == 'int'
-                        and current[name][:-1] == self._keys[name][:-1]
-                        and name in bodies and len(bodies[name]) <= 64):
-                    checked = check_helper(source, sig, bodies[name], functions, self._records)
-                    if checked is not None:
-                        if checked[0] == previous:
-                            return {name}, {name: checked}
-                        return invalidate(self._keys, current, self._records), {name: checked}
-        return invalidate(self._keys, current, self._records), {}
+    def _plan(self, source, current, functions, get_body, overrides=None):
+        """Check affected helpers bottom-up against a single new revision."""
+        dirty = invalidate(self._keys, current, self._records)
+        if len(current) < 2 or current.keys() != self._keys.keys():
+            return dirty, {}
+        edited = {n for n in dirty if current[n] != self._keys[n]}
+        if any(current[n][:-1] != self._keys[n][:-1] for n in edited):
+            return dirty, {}
 
-    def _propagate(self, dirty, checked, source, functions, get_body):
-        """Prune unchanged paths after a single checked helper edit."""
-        if not checked or len(dirty) == 1:
-            return
-        # build_ir records each function after all of its callees. Only the
-        # edited function can have new edges, and it was checked by _plan.
-        latest = self._records.copy()
-        latest.update(checked)
-        changed = set(checked)
-        for name, (previous, children, _) in self._records.items():
-            if name not in dirty or name in checked:
+        # Never use an old graph for a potentially changed callee. A new edge
+        # to a not-yet-checked function falls back to normal traversal.
+        latest = {n: r for n, r in self._records.items() if n not in dirty}
+        checked = {}
+        changed = set()
+        # build_ir records callees before callers in the last successful build.
+        for name, old in self._records.items():
+            if name not in dirty:
                 continue
-            affected = changed.intersection(children)
-            if not affected:
+            previous, children, _ = old
+            if name not in edited and changed.isdisjoint(children):
                 dirty.remove(name)
+                latest[name] = old
                 continue
             sig = functions[name]
-            if (name != 'main' and not sig.io and sig.input == 'int'
-                    and affected.issubset(checked)):
+            if name != 'main' and not sig.io and sig.input == 'int':
                 tokens = get_body(name)
                 if len(tokens) <= 64:
-                    record = check_helper(source, sig, tokens, functions, latest)
+                    text = overrides.get(name, source) if overrides else source
+                    record = check_helper(text, sig, tokens, functions, latest)
                     if record is not None:
                         checked[name] = latest[name] = record
                         if record[0] == previous:
-                            # Keep the new expansion cost even if the value
-                            # graph is unchanged. Other paths may still change.
+                            # Refresh edges and costs but stop this path.
                             continue
-            # Unknown results must propagate too. Never check an ancestor
-            # against stale input from an unchecked changed child.
             changed.add(name)
+        return dirty, checked
 
     def _caller_tokens(self, sig):
         # The edited function occupies separate lines. Caller lines still
@@ -446,15 +459,17 @@ class Session:
             current = self._keys.copy()
             current[name] = function_key(local, table[name], len(current) > 1)
             functions = self._functions | table
-            dirty, checked = self._plan(local, current, functions, reader.bodies)
             callers = part.callers.copy()
 
             def caller_body(caller):
+                if caller == name:
+                    return reader.bodies[name]
                 if caller not in callers:
                     callers[caller] = self._caller_tokens(self._functions[caller])
                 return callers[caller]
 
-            self._propagate(dirty, checked, self._source, functions, caller_body)
+            dirty, checked = self._plan(self._source, current, functions, caller_body,
+                                        overrides={name: local})
             reuse = {k: v for k, v in self._records.items() if k not in dirty}
             for caller in dirty - {name} - checked.keys():
                 reader.bodies[caller] = caller_body(caller)
@@ -506,14 +521,13 @@ class Session:
         reader = DeclarationReader(source, tokens, self._declarations, lines)
         declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
-        dirty, checked = self._plan(source, current, declarations[0], reader.bodies)
 
         def caller_body(name):
             if name not in reader.bodies:
                 reader.bodies[name] = lines.collect(*reader.deferred[name])
             return reader.bodies[name]
 
-        self._propagate(dirty, checked, source, declarations[0], caller_body)
+        dirty, checked = self._plan(source, current, declarations[0], caller_body)
         reuse = {k: v for k, v in self._records.items() if k not in dirty}
         skipped = 0
         for name in reader.deferred:
@@ -564,9 +578,11 @@ def main():
     for line in sys.stdin:
         try:
             request = json.loads(line)
-            if not isinstance(request, dict) or ('source' in request) == ('edit' in request):
-                raise ValueError('expected exactly one of source or edit')
-            if 'edit' in request:
+            if not isinstance(request, dict) or len(request.keys() & {'source', 'edit', 'edits'}) != 1:
+                raise ValueError('expected exactly one of source, edit or edits')
+            if 'edits' in request:
+                result = session.edit_many(request['edits'])
+            elif 'edit' in request:
                 edit = request['edit']
                 if not isinstance(edit, dict) or set(edit) != {'start', 'end', 'text'}:
                     raise ValueError('expected edit with start, end and text')

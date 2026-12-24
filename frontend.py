@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 import re
 
 from conditions import CHAR, IF, literal, parse_if, parse_token_if, render, scalar_analysis
+from identities import Expansion, TooLarge
 from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
 from polynomial import Expression, MAP, X, combine, parse_map
@@ -382,6 +383,85 @@ def canonical_polynomial(nodes, result):
     return out, value
 
 
+def canonical_multivariate(nodes, result, arity):
+    """Use input IDs as the factors in each bounded sparse monomial."""
+    expansion = Expansion()
+    polys = [{(i,): 1} for i in range(arity)]
+    try:
+        for node in nodes[arity:]:
+            if node.kind == 'literal':
+                polys.append({(): node.integer} if node.integer else {})
+            elif node.kind in ('+', '-', '*'):
+                a, b = node.inputs
+                polys.append(expansion.combine(polys[a], node.kind, polys[b]))
+            else:
+                return None
+    except TooLarge:
+        return None
+
+    terms = polys[result]
+    if any(not -(1 << 31) <= c < (1 << 31) for c in terms.values()):
+        return None
+    out = nodes[:arity]
+    shared = {}
+
+    def add(node):
+        if node not in shared:
+            shared[node] = len(out)
+            out.append(node)
+        return shared[node]
+
+    def binary(op, left, right):
+        return add(Value(op, 'int', (left, right)))
+
+    def emit(poly):
+        # Factor the most frequent variable, breaking ties by parameter order.
+        counts = defaultdict(int)
+        for key in poly:
+            for i in set(key):
+                counts[i] += 1
+        if not counts:
+            return add(Value('literal', 'int', integer=poly.get((), 0)))
+        x = min(counts, key=lambda i: (-counts[i], i))
+        quotient, rest = {}, {}
+        for key, c in poly.items():
+            if x in key:
+                pos = key.index(x)
+                quotient[key[:pos] + key[pos+1:]] = c
+            else:
+                rest[key] = c
+        if quotient == {(): 1}:
+            value = x
+        elif quotient == {(): 2}:
+            value = binary('+', x, x)
+        else:
+            value = binary('*', x, emit(quotient))
+        if not rest:
+            return value
+        if all(c < 0 and c != -(1 << 31) for c in rest.values()):
+            return binary('-', value, emit({key: -c for key, c in rest.items()}))
+        return binary('+', value, emit(rest))
+
+    # Recognize squares of signed sums only after checking every term.
+    diagonal = [i for i in range(arity) if terms.get((i, i)) == 1]
+    root = {}
+    if len(diagonal) >= 2 and len(terms) == len(diagonal)*(len(diagonal)+1)//2:
+        first = diagonal[0]
+        root = {(i,): 1 if i == first or terms.get((first, i)) == 2 else -1
+                for i in diagonal}
+    try:
+        if root and expansion.combine(root, '*', root) == terms:
+            base = emit(root)
+            value = binary('*', base, base)
+        else:
+            value = emit(terms)
+    except TooLarge:
+        return None
+    if len(out) > len(nodes):
+        return None
+    return out, value
+
+
 def parse_body(source, header, tokens, entry, multi, build, charge, priority, bootstrap):
     dtype = header.input
     end = header.body_end
@@ -658,13 +738,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     # Canonicalize simple pure int helpers before inlining, so cold and
     # incremental callers see exactly the same nodes and expansion costs.
     pure_helper = not entry and not header.io and dtype == 'int'
-    if pure_helper and len(params) == 1 and not calls and token_count <= 64:
+    if pure_helper and not calls and token_count <= 64:
         # Bindings already refer to checked value IDs. A new polynomial graph
-        # has its own IDs, so only the parameter name survives the rewrite.
-        normalized = canonical_polynomial(nodes, current)
+        # has its own IDs, so only the parameters survive the rewrite.
+        if len(params) == 1:
+            normalized = canonical_polynomial(nodes, current)
+        else:
+            normalized = canonical_multivariate(nodes, current, len(params))
         if normalized is not None:
             nodes, current = normalized
-            names = {params[0]: 0}
+            names = {name: i for i, name in enumerate(params)}
     if pure_helper and len(names) == len(params):
         n = len(params)
         op = nodes[current]

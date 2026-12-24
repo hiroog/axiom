@@ -756,3 +756,52 @@ class BindingEditTests(unittest.TestCase):
         graph = s._records['f'][0]
         self.assertIn('e', dict(graph.names))
         self.assertEqual(compile_fn(parse_ir(src).optimize(), 'auto')(7), 7**64)
+
+
+class MultivariateEditTests(unittest.TestCase):
+    def test_two_variable_squares_and_near_misses(self):
+        prefix = 'fn f(x:int,y:int){'
+        suffix = '}\nfn main(n:int){f(n,3)+f(4,n)}'
+        for local in (True, False):
+            s = Session()
+            old = '(x+y)*(x+y)'
+            s.compile(prefix + old + suffix)
+            for expr, same in [('x*x+2*x*y+y*y', True),
+                               ('let z=y+x; z*z', True),
+                               ('x*x-2*x*y+y*y', False),
+                               ('(y-x)*(y-x)', True),
+                               ('x*x-3*x*y+y*y', False)]:
+                src = prefix + expr + suffix
+                result = (s.edit(len(prefix), len(prefix)+len(old), expr)
+                          if local else s.compile(src))
+                self.assertEqual(result.rebuilt, ('f',) if same else ('f', 'main'))
+                self.assertEqual(result.emitted, not same)
+                self.assertEqual(result.code, cold(src))
+                old = expr
+
+    def test_three_inputs_and_distributivity(self):
+        from axiom import compile_fn
+        prefix = 'fn f(x:int,y:int,z:int){'
+        suffix = '} fn main(n:int){f(n,5,7)}'
+        for a, b, expected in [
+                ('let t=x+y-z; t*t', 'x*x+y*y+z*z+2*x*y-2*x*z-2*y*z', lambda n: (n-2)**2),
+                ('x*(y+z)', 'z*x+y*x', lambda n: n*12),
+                ('x*y-y*x+z', 'z', lambda n: 7)]:
+            s = Session()
+            s.compile(prefix+a+suffix)
+            src = prefix+b+suffix
+            self.assertEqual(s.compile(src).rebuilt, ('f',))
+            fn = compile_fn(parse_ir(src).optimize(), 'auto')
+            for n in (0, -1, 2**180, -(2**180)):
+                self.assertEqual(fn(n), expected(n))
+
+    def test_preserve_compact_forms_and_limits(self):
+        from axiom import compile_fn
+        for expr, expected in [('let a=x+y; let b=a*a; b*b*b', lambda x: (x+3)**6),
+                               ('let a=x+y; a*2147483647*3', lambda x: (x+3)*2147483647*3),
+                               ('let a=x+y; (a+1)*(a+2)', lambda x: (x+4)*(x+5))]:
+            src = 'fn f(x:int,y:int){'+expr+'} fn main(n:int){f(n,3)}'
+            s = Session()
+            s.compile(src)
+            self.assertIn('a', dict(s._records['f'][0].names))
+            self.assertEqual(compile_fn(parse_ir(src).optimize(), 'auto')(100), expected(100))

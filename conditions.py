@@ -153,9 +153,9 @@ def parse_if(source, pos, resolve, nodes):
     return tree, tuple(slots), pos
 
 
-def canonical_condition(tree, inputs):
+def canonical_condition(tree, inputs, ranges=None):
     """Normalize equivalent integer tests independently of branch visit order."""
-    ordered = tuple(sorted(inputs))
+    ordered = tuple(sorted(set(inputs)))
     positions = {value: i for i, value in enumerate(ordered)}
     slots = tuple(positions[value] for value in inputs)
 
@@ -185,12 +185,16 @@ def canonical_condition(tree, inputs):
 
     normalized = visit(tree)
     _, left, _, right, yes, no = normalized
-    if (yes[0] != 'if' and no[0] != 'if' and yes != no
+    facts = {}
+    if ranges:
+        facts = {i: ranges[v] for i, v in enumerate(ordered)
+                 if v in ranges and ranges[v] != UNKNOWN}
+    if (not facts and yes[0] != 'if' and no[0] != 'if' and yes != no
             and right != ('ref', left)):
         return normalized, ordered
 
-    # Only facts established inside this expression apply to every caller.
-    reduced = simplify(normalized, {})
+    # Caller facts apply only to this copy of the inlined expression.
+    reduced = simplify(normalized, facts)
     if reduced == normalized:
         return normalized, ordered
 
@@ -346,19 +350,27 @@ def simplify(tree, facts):
     return _analyze(tree, facts)[0]
 
 
+def analyze_scalar_node(i, node, ranges):
+    """Extend a caller-local range table in value order."""
+    if node.kind == 'literal':
+        ranges[i] = node.integer, node.integer, frozenset()
+    elif node.kind == 'if':
+        facts = {j: ranges[v] for j, v in enumerate(node.inputs) if v in ranges}
+        tree, ranges[i] = _analyze(node.condition, facts)
+        return tree
+    elif node.kind in ('+', '-', '*'):
+        a, b = node.inputs
+        ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN))
+
+
 def scalar_analysis(graph):
     """Carry only joined result ranges across scalar IR nodes."""
     ranges = {0: I32} if graph.scalar else {}
     trees = {}
     for i, node in enumerate(graph.values):
-        if node.kind == 'literal':
-            ranges[i] = node.integer, node.integer, frozenset()
-        elif node.kind == 'if':
-            facts = {j: ranges[v] for j, v in enumerate(node.inputs) if v in ranges}
-            trees[i], ranges[i] = _analyze(node.condition, facts)
-        elif node.kind in ('+', '-', '*'):
-            a, b = node.inputs
-            ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN))
+        tree = analyze_scalar_node(i, node, ranges)
+        if tree is not None:
+            trees[i] = tree
     return trees, ranges
 
 

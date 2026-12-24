@@ -1130,3 +1130,75 @@ class UnreachableEditTests(unittest.TestCase):
                 s.edit(i, i+2, bad)
             self.assertEqual(str(actual.exception), str(expected.exception))
         self.assertFalse(s.edit(i, i+2, '88').emitted)
+
+
+class CallerRangeTests(unittest.TestCase):
+    prefix = ('fn pick(x:int){if x<0 {200} else {x}}\n'
+              'fn abs(x:int){if x<0 {0-x} else {x}}\n'
+              'fn safe(n:int){pick(abs(n))}\n')
+
+    def test_prune_at_call_then_change_argument_range(self):
+        src = self.prefix + 'fn main(n:int){safe(n)}'
+        for local in (False, True):
+            s = Session()
+            first = s.compile(src)
+            pos = src.index('200')
+            edited = src.replace('200', '300')
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(pos, pos+3, '300') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('pick', 'safe'))
+            self.assertEqual(result.reused, ('abs', 'main'))
+            self.assertEqual(first.code, cold(edited))
+            fresh = Session()
+            fresh.compile(edited)
+            self.assertEqual(s._records, fresh._records)
+            changed = edited.replace('0-x', 'x')
+            result = s.compile(changed)
+            self.assertEqual(result.rebuilt, ('abs', 'safe', 'main'))
+            self.assertEqual(result.code, cold(changed))
+            from axiom import compile_fn
+            self.assertEqual(compile_fn(parse_ir(changed), 'auto')(-1), 300)
+
+    def test_facts_isolated_per_caller(self):
+        from axiom import compile_fn
+        for expr in ('safe(n)+live(n)', 'live(n)+safe(n)'):
+            src = self.prefix + 'fn live(n:int){pick(n)}\nfn main(n:int){' + expr + '}'
+            s = Session()
+            s.compile(src)
+            edited = src.replace('200', '300')
+            result = s.compile(edited)
+            self.assertIn('main', result.rebuilt)
+            self.assertEqual(result.code, cold(edited))
+            fn = compile_fn(parse_ir(edited), 'auto')
+            for x in (-2**180, -1, 0, 1, 2**180):
+                self.assertEqual(fn(x), abs(x)+(300 if x<0 else x))
+
+    def test_alias_arithmetic_and_partial_branch(self):
+        for body, call in [
+            ('if x<y {200} else {x+1}', 'f(n,n)'),
+            ('if x<=0 {200} else {x-y}', 'f(abs(n)*2+1,n)'),
+            ('if x<0 {200} else {if y<0 {y} else {x}}', 'f(abs(n),n)'),
+            ('if x<y {200} else {42}', 'f(abs(n),-1)'),
+        ]:
+            src = ('fn f(x:int,y:int){'+body+'}\nfn abs(x:int){if x<0 {0-x} else {x}}\n'
+                   'fn g(n:int){'+call+'+'+call+'}\nfn main(n:int){g(n)}')
+            with self.subTest(call=call):
+                s = Session()
+                first = s.compile(src)
+                edited = src.replace('200', '300')
+                result = s.compile(edited)
+                self.assertFalse(result.emitted)
+                self.assertEqual(first.code, cold(edited))
+                self.assertIn('main', result.reused)
+
+    def test_guard_on_return_and_live_zero(self):
+        for op, live in [('<', False), ('<=', True)]:
+            src = ('fn abs(x:int){if x<0 {0-x} else {x}}\n'
+                   'fn g(n:int){let m=abs(n); if m'+op+'0 {200} else {m}}\n'
+                   'fn main(n:int){g(n)}')
+            s = Session()
+            s.compile(src)
+            edited = src.replace('200', '300')
+            result = s.compile(edited)
+            self.assertEqual('main' in result.rebuilt, live)
+            self.assertEqual(result.code, cold(edited))

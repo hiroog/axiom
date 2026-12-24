@@ -100,6 +100,14 @@ def unreachable_changes(size, dead):
     return [src, src.replace('200' if dead else '100', '300')]
 
 
+def caller_range_changes(size, dead):
+    terms = '+'.join(f'safe(n+{i})' for i in range(size))
+    src = ('fn pick(x:int){if x<0 {200} else {100}}\n'
+           'fn abs(x:int){if x<0 {0-x} else {x}}\n'
+           'fn safe(n:int){pick(abs(n))}\nfn main(n:int){' + terms + '}')
+    return [src, src.replace('200' if dead else '100', '300')]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -111,6 +119,8 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
     for size in (1, 32, 128):
         for balanced in (True, False):
+            print(f'caller-range {size} dead={balanced}',
+                  *measure(caller_range_changes(size, balanced)), sep=',')
             print(f'unreachable {size} dead={balanced}',
                   *measure(unreachable_changes(size, balanced)), sep=',')
             print(f'conditional {size} equivalent={balanced}',

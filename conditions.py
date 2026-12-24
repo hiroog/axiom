@@ -153,7 +153,14 @@ def parse_if(source, pos, resolve, nodes):
     return tree, tuple(slots), pos
 
 
-def canonical_condition(tree, inputs, ranges=None):
+def _slot_offsets(inputs, offsets):
+    """Map condition slots to exact (base value ID, integer shift) pairs."""
+    if offsets and len(inputs) > 1 and any(v in offsets for v in inputs):
+        return tuple(offsets.get(v, (v, 0)) for v in inputs)
+    return ()
+
+
+def canonical_condition(tree, inputs, ranges=None, offsets=None):
     """Normalize equivalent integer tests independently of branch visit order."""
     ordered = tuple(sorted(set(inputs)))
     positions = {value: i for i, value in enumerate(ordered)}
@@ -189,12 +196,13 @@ def canonical_condition(tree, inputs, ranges=None):
     if ranges:
         facts = {i: ranges[v] for i, v in enumerate(ordered)
                  if v in ranges and ranges[v] != UNKNOWN}
-    if (not facts and yes[0] != 'if' and no[0] != 'if' and yes != no
+    shifts = _slot_offsets(ordered, offsets)
+    if (not facts and not shifts and yes[0] != 'if' and no[0] != 'if' and yes != no
             and right != ('ref', left)):
         return normalized, ordered
 
     # Caller facts apply only to this copy of the inlined expression.
-    reduced = simplify(normalized, facts)
+    reduced = _analyze(normalized, facts, shifts=shifts)[0]
     if reduced == normalized:
         return normalized, ordered
 
@@ -307,7 +315,7 @@ def _arithmetic(op, left, right):
     return lo, hi, frozenset()
 
 
-def _analyze(tree, facts, order=None):
+def _analyze(tree, facts, order=None, shifts=()):
     """Return a simplified expression and a conservative range of its result."""
     if tree[0] == 'ref':
         return tree, facts.get(tree[1], UNKNOWN)
@@ -320,6 +328,11 @@ def _analyze(tree, facts, order=None):
 
     def branch(cmp):
         if isinstance(k, tuple):
+            if shifts:
+                a, x = shifts[idx]
+                b, y = shifts[k[1]]
+                if a == b and not OPS[cmp](x, y):
+                    return None
             assumed = _assume(order or ({}, ()), idx, cmp, k[1])
             if assumed is None:
                 return None
@@ -337,11 +350,11 @@ def _analyze(tree, facts, order=None):
         # The enclosing path was already impossible.
         return tree, UNKNOWN
     if positive is None:
-        return _analyze(no, *negative)
+        return _analyze(no, *negative, shifts=shifts)
     if negative is None:
-        return _analyze(yes, *positive)
-    a, x = _analyze(yes, *positive)
-    b, y = _analyze(no, *negative)
+        return _analyze(yes, *positive, shifts=shifts)
+    a, x = _analyze(yes, *positive, shifts=shifts)
+    b, y = _analyze(no, *negative, shifts=shifts)
     merged = min(x[0], y[0]), max(x[1], y[1]), x[2] & y[2]
     return (a if a == b else ('if', idx, op, k, a, b)), merged
 
@@ -350,25 +363,43 @@ def simplify(tree, facts):
     return _analyze(tree, facts)[0]
 
 
-def analyze_scalar_node(i, node, ranges):
+def _record_offset(i, op, a, b, ranges, offsets):
+    # A singleton range is a proven constant. Never reverse a subtraction.
+    lo, hi, _ = ranges.get(b, UNKNOWN)
+    if op == '+' and lo != hi:
+        a, b = b, a
+        lo, hi, _ = ranges.get(b, UNKNOWN)
+    if lo != hi or not isinstance(lo, int):
+        return
+    base, shift = offsets.get(a, (a, 0))
+    shift = shift + lo if op == '+' else shift - lo
+    if shift.bit_length() <= 256:
+        offsets[i] = base, shift
+
+
+def analyze_scalar_node(i, node, ranges, offsets):
     """Extend a caller-local range table in value order."""
     if node.kind == 'literal':
         ranges[i] = node.integer, node.integer, frozenset()
     elif node.kind == 'if':
         facts = {j: ranges[v] for j, v in enumerate(node.inputs) if v in ranges}
-        tree, ranges[i] = _analyze(node.condition, facts)
+        shifts = _slot_offsets(node.inputs, offsets)
+        tree, ranges[i] = _analyze(node.condition, facts, shifts=shifts)
         return tree
     elif node.kind in ('+', '-', '*'):
         a, b = node.inputs
         ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN))
+        if node.kind in ('+', '-'):
+            _record_offset(i, node.kind, a, b, ranges, offsets)
 
 
 def scalar_analysis(graph):
-    """Carry only joined result ranges across scalar IR nodes."""
+    """Carry joined ranges and exact constant shifts across scalar IR nodes."""
     ranges = {0: I32} if graph.scalar else {}
     trees = {}
+    offsets = {}
     for i, node in enumerate(graph.values):
-        tree = analyze_scalar_node(i, node, ranges)
+        tree = analyze_scalar_node(i, node, ranges, offsets)
         if tree is not None:
             trees[i] = tree
     return trees, ranges

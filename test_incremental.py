@@ -1202,3 +1202,44 @@ class CallerRangeTests(unittest.TestCase):
             result = s.compile(edited)
             self.assertEqual('main' in result.rebuilt, live)
             self.assertEqual(result.code, cold(edited))
+
+
+class OffsetEditTests(unittest.TestCase):
+    def test_call_specific_shift_then_reversal(self):
+        from axiom import compile_fn
+        src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
+               'fn next_value(n:int){pick(n,n+1)}\nfn main(n:int){next_value(n)}')
+        s = Session()
+        first = s.compile(src)
+        pos = src.index('200')
+        edited = src.replace('200', '300')
+        with patch('incremental.emit', side_effect=AssertionError):
+            result = s.edit(pos, pos+3, '300')
+        self.assertEqual(result.rebuilt, ('pick', 'next_value'))
+        self.assertEqual(result.reused, ('main',))
+        self.assertEqual(first.code, cold(edited))
+        for arg in ('n-1', 'n', '1-n'):
+            changed = edited.replace('n+1', arg)
+            result = s.compile(changed)
+            # Both n-1 and n select the same constant fallback.
+            self.assertEqual('main' in result.rebuilt, arg != 'n')
+            self.assertEqual(result.code, cold(changed))
+            fn = compile_fn(parse_ir(changed), 'auto')
+            for n in (-2**180, 0, 2**180):
+                self.assertEqual(fn(n), 1-n if arg == '1-n' and n <= 0 else 300)
+
+    def test_local_bindings_and_opposite_shifts(self):
+        prefix = ('fn f(x:int){let a=x+4; let b=a-3; if b>x {b} else {200}}\n'
+                  'fn main(n:int){f(n)}')
+        s = Session()
+        s.compile(prefix)
+        result = s.compile(prefix.replace('200', '300'))
+        self.assertEqual(result.reused, ('main',))
+        self.assertFalse(result.emitted)
+        src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
+               'fn g(n:int){pick(n,n+1)+pick(n,n-1)}\nfn main(n:int){g(n)}')
+        s.compile(src)
+        edited = src.replace('200', '300')
+        result = s.compile(edited)
+        self.assertIn('main', result.rebuilt)
+        self.assertEqual(result.code, cold(edited))

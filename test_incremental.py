@@ -641,3 +641,51 @@ class SemanticEditTests(unittest.TestCase):
         s.compile('fn f(x:int){x*2} fn main(x:int){f(x)}')
         with self.assertRaisesRegex(ValueError, 'requires !io'):
             s.compile('fn f(x:int) !io {x+x} fn main(x:int){f(x)}')
+
+
+class PolynomialEditTests(unittest.TestCase):
+    def test_equivalent_forms_and_near_miss(self):
+        pairs = [('(x+1)*(x+1)', 'x*x+2*x+1'),
+                 ('(x-3)*(x-3)', 'x*x-6*x+9'),
+                 ('(x-1)*(x+1)', 'x*x-1'),
+                 ('x*(x*x+3)+1', 'x*x*x+3*x+1'),
+                 ('x*x-x*x+x', 'x')]
+        for a, b in pairs:
+            for local in (True, False):
+                s = Session()
+                def source(expr):
+                    return 'fn f(x:int){' + expr + '}\nfn main(x:int){f(x)+f(x+1)}'
+                first = s.compile(source(a))
+                pos = source(a).index('{') + 1
+                for before, after in [(a, b), (b, a)]:
+                    with patch('incremental.emit', side_effect=AssertionError), \
+                         patch.object(s, '_caller_tokens', side_effect=AssertionError):
+                        result = (s.edit(pos, pos + len(before), after) if local
+                                  else s.compile(source(after)))
+                    self.assertEqual(result.rebuilt, ('f',))
+                    self.assertEqual(result.reused, ('main',))
+                    self.assertFalse(result.emitted)
+                    self.assertEqual(first.code, cold(source(after)))
+                miss = s.compile(source(b + '+1'))
+                self.assertEqual(miss.rebuilt, ('f', 'main'))
+                self.assertEqual(miss.code, cold(source(b + '+1')))
+
+    def test_polynomial_exactness(self):
+        from axiom import compile_fn
+        for k in (-46340, -17, 0, 1, 46340):
+            expr = f'x*x+({2*k})*x+{k*k}'
+            graph = parse_ir('fn f(x:int){' + expr + '} fn main(x:int){f(x)}')
+            self.assertEqual(graph.values[-1].kind, '*')
+            self.assertEqual(graph.values[-1].inputs[0], graph.values[-1].inputs[1])
+            fn = compile_fn(graph.optimize(), 'auto')
+            for x in (-(1 << 180), -1, 0, 13, 1 << 180):
+                self.assertEqual(fn(x), (x+k)**2)
+
+    def test_compact_form_and_large_coefficients(self):
+        from axiom import compile_fn
+        for expr, expected in [('(x+2)*(x+3)', lambda x: (x+2)*(x+3)),
+                               ('x*2147483647*3', lambda x: x*2147483647*3)]:
+            graph = parse_ir('fn f(x:int){' + expr + '} fn main(x:int){f(x)}')
+            self.assertTrue(all(-(1<<31) <= v.integer < 1<<31 for v in graph.values))
+            fn = compile_fn(graph.optimize(), 'auto')
+            self.assertEqual(fn(1 << 100), expected(1 << 100))

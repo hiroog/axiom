@@ -6,7 +6,7 @@ import re
 from conditions import CHAR, IF, literal, parse_if, parse_token_if, render, scalar_analysis
 from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
-from polynomial import Expression, MAP, parse_map
+from polynomial import Expression, MAP, X, combine, parse_map
 
 BRACE = re.compile(CHAR + r'|[{}]')
 CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
@@ -322,6 +322,66 @@ def build_ir(source, functions, bodies, priority, *, bootstrap=False, reuse=None
     return result
 
 
+def canonical_polynomial(nodes, result):
+    """Rebuild a small unary int expression from its exact coefficients."""
+    values = [X]
+    for node in nodes[1:]:
+        if node.kind == 'literal':
+            values.append((node.integer,))
+        elif node.kind in ('+', '-', '*'):
+            a, b = node.inputs
+            try:
+                values.append(combine(values[a], node.kind, values[b]))
+            except ValueError:
+                # Polynomial limits are optimization limits, not syntax errors.
+                return nodes, result
+        else:
+            return nodes, result
+
+    coeffs = values[result]
+    # Keep generated literals within the same range as parsed literals.
+    if any(not -(1 << 31) <= c < (1 << 31) for c in coeffs):
+        return nodes, result
+    out = [nodes[0]]
+    constants = {}
+
+    def constant(number):
+        if number not in constants:
+            constants[number] = len(out)
+            out.append(Value('literal', 'int', integer=number))
+        return constants[number]
+
+    def binary(op, left, right):
+        out.append(Value(op, 'int', (left, right)))
+        return len(out) - 1
+
+    # Preserve the compact shared base of (x+k)^2 instead of expanding it.
+    if len(coeffs) == 3 and coeffs[2] == 1 and coeffs[1]**2 == 4*coeffs[0]:
+        k = coeffs[1] // 2
+        base = binary('+', 0, constant(k)) if k else 0
+        value = binary('*', base, base)
+    elif len(coeffs) == 1:
+        value = constant(coeffs[0])
+    else:
+        # Horner form, retaining the existing doubling convention.
+        top = coeffs[-1]
+        if top == 1:
+            value = 0
+        elif top == 2:
+            value = binary('+', 0, 0)
+        else:
+            value = binary('*', 0, constant(top))
+        for i in range(len(coeffs)-2, -1, -1):
+            if coeffs[i]:
+                value = binary('+', value, constant(coeffs[i]))
+            if i:
+                value = binary('*', value, 0)
+    # Avoid expanding compact factorizations or increasing inlining costs.
+    if len(out) > len(nodes):
+        return nodes, result
+    return out, value
+
+
 def parse_body(source, header, tokens, entry, multi, build, charge, priority, bootstrap):
     dtype = header.input
     end = header.body_end
@@ -599,6 +659,8 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     # incremental callers see exactly the same nodes and expansion costs.
     if not entry and not header.io and dtype == 'int' and len(names) == len(params):
         n = len(params)
+        if n == 1 and not calls and token_count <= 64:
+            nodes, current = canonical_polynomial(nodes, current)
         op = nodes[current]
         if current == n + 1 and op.kind in ('+', '*') and nodes[n].kind == 'literal':
             left, right = sorted(op.inputs)

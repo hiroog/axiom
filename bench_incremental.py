@@ -102,6 +102,11 @@ def benchmark_edits():
         for expr in ('x+x', 'x*3'):
             print(f'{size} calls to {expr}',
                   *measure_edit(src, src.index('x*2'), 'x*2', expr), sep=',')
+        square = '(x+1)*(x+1)'
+        src = src.replace('double', 'square').replace('x*2', square)
+        for expr in ('x*x+2*x+1', 'x*x+2*x+2'):
+            print(f'{size} square calls to {expr}',
+                  *measure_edit(src, src.index(square), square, expr), sep=',')
     long = long_suffix()[0]
     for name, src, offset, old, new in [
             ('helper', base, base.index('n*6+0') + 4, '0', '1'),

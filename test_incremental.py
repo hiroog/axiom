@@ -858,3 +858,70 @@ class CrossFunctionEditTests(unittest.TestCase):
                 s.edit(len(prefix), len(prefix)+1, body)
             self.assertEqual(str(actual.exception), str(expected.exception))
         self.assertEqual(s.edit(len(prefix), len(prefix)+1, 'x+0').code, first.code)
+
+
+class PropagationTests(unittest.TestCase):
+    def test_stop_mid_chain_and_keep_new_expansion_cost(self):
+        src = ('fn main(n:int){outer(n)}\nfn outer(n:int){diff(n)*3}\n'
+               'fn diff(x:int){shift(x+1)-shift(x)}\nfn shift(x:int){x+1}')
+        for local in (False, True):
+            s = Session()
+            initial = s.compile(src)
+            old_cost = s._records['diff'][2]
+            pos = src.rindex('x+1')
+            edited = src[:pos] + 'x}'
+            with patch('incremental.emit', side_effect=AssertionError), \
+                 patch.object(s, '_caller_tokens', wraps=s._caller_tokens) as collect:
+                result = s.edit(pos, pos+3, 'x') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('diff', 'shift'))
+            self.assertEqual(result.reused, ('main', 'outer'))
+            self.assertFalse(result.emitted)
+            self.assertEqual(initial.code, cold(edited))
+            self.assertNotEqual(old_cost, s._records['diff'][2])
+            if local:
+                self.assertEqual([c.args[0].name for c in collect.call_args_list], ['diff'])
+            fresh = Session()
+            fresh.compile(edited)
+            self.assertEqual(s._records, fresh._records)
+            result = s.edit(pos, pos+1, 'x*2')
+            self.assertEqual(result.rebuilt, ('main', 'outer', 'diff', 'shift'))
+            self.assertEqual(result.code, cold(src[:pos] + 'x*2}'))
+
+    def test_diamond_one_path_survives(self):
+        src = ('fn shift(x:int){x+1}\nfn stable(x:int){shift(x)-x-shift(0)}\n'
+               'fn outer(x:int){stable(x)+2}\nfn live(x:int){shift(x)*2}\n'
+               'fn main(x:int){outer(x)+live(x)}')
+        for local in (True, False):
+            s = Session()
+            s.compile(src)
+            pos = src.index('1')
+            edited = src.replace('1', '100')
+            result = s.edit(pos, pos+1, '100') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('shift', 'stable', 'live', 'main'))
+            self.assertEqual(result.reused, ('outer',))
+            self.assertEqual(result.code, cold(edited))
+            self.assertTrue(result.emitted)
+
+    def test_two_changed_paths_cancel_at_join(self):
+        src = ('fn shift(x:int){x+1}\nfn a(x:int){shift(x)+5}\n'
+               'fn b(x:int){shift(x)-3}\nfn join(x:int){a(x)-b(x)}\n'
+               'fn main(x:int){join(x)}')
+        s = Session()
+        s.compile(src)
+        edited = src.replace('x+1', 'x+42')
+        result = s.compile(edited)
+        self.assertEqual(result.rebuilt, ('shift', 'a', 'b', 'join'))
+        self.assertEqual(result.reused, ('main',))
+        self.assertEqual(result.code, cold(edited))
+        self.assertFalse(result.emitted)
+
+    def test_unchecked_child_forces_rebuild(self):
+        src = ('fn f(x:int){x+1}\nfn long(x:int){f(x)' + '+1'*35 +
+               '}\nfn other(x:int){f(x)+1}\nfn both(x:int){long(x)+other(x)}\n'
+               'fn main(x:int){both(x)}')
+        s = Session()
+        s.compile(src)
+        edited = src.replace('x+1', 'x+2')
+        result = s.compile(edited)
+        self.assertEqual(result.reused, ())
+        self.assertEqual(result.code, cold(edited))

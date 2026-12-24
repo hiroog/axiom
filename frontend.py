@@ -334,14 +334,14 @@ def canonical_polynomial(nodes, result):
                 values.append(combine(values[a], node.kind, values[b]))
             except ValueError:
                 # Polynomial limits are optimization limits, not syntax errors.
-                return nodes, result
+                return None
         else:
-            return nodes, result
+            return None
 
     coeffs = values[result]
     # Keep generated literals within the same range as parsed literals.
     if any(not -(1 << 31) <= c < (1 << 31) for c in coeffs):
-        return nodes, result
+        return None
     out = [nodes[0]]
     constants = {}
 
@@ -378,7 +378,7 @@ def canonical_polynomial(nodes, result):
                 value = binary('*', value, 0)
     # Avoid expanding compact factorizations or increasing inlining costs.
     if len(out) > len(nodes):
-        return nodes, result
+        return None
     return out, value
 
 
@@ -657,10 +657,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         raise ValueError(f'{header.line}:{header.column}: {header.name}: declared {declared}, inferred {result}')
     # Canonicalize simple pure int helpers before inlining, so cold and
     # incremental callers see exactly the same nodes and expansion costs.
-    if not entry and not header.io and dtype == 'int' and len(names) == len(params):
+    pure_helper = not entry and not header.io and dtype == 'int'
+    if pure_helper and len(params) == 1 and not calls and token_count <= 64:
+        # Bindings already refer to checked value IDs. A new polynomial graph
+        # has its own IDs, so only the parameter name survives the rewrite.
+        normalized = canonical_polynomial(nodes, current)
+        if normalized is not None:
+            nodes, current = normalized
+            names = {params[0]: 0}
+    if pure_helper and len(names) == len(params):
         n = len(params)
-        if n == 1 and not calls and token_count <= 64:
-            nodes, current = canonical_polynomial(nodes, current)
         op = nodes[current]
         if current == n + 1 and op.kind in ('+', '*') and nodes[n].kind == 'literal':
             left, right = sorted(op.inputs)

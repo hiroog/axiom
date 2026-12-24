@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
-from conditions import (CHAR, IF, canonical_condition, literal, parse_if,
+from conditions import (CHAR, IF, analyze_scalar_node, canonical_condition, literal, parse_if,
                         parse_token_if, render, scalar_analysis)
 from identities import Expansion, TooLarge
 from signatures import Signature, position, signatures
@@ -487,6 +487,9 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     def append(node):
         if multi:
             charge()
+        return intern(node)
+
+    def intern(node):
         # Equal pure operations on identical IR inputs can share a result.
         # Each trace must still run at its original point in call order.
         index = len(nodes)
@@ -496,6 +499,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 return existing
         nodes.append(node)
         return index
+
+    ranges = {}
+    analyzed = 0
+
+    def caller_ranges():
+        nonlocal analyzed
+        while analyzed < len(nodes):
+            analyze_scalar_node(analyzed, nodes[analyzed], ranges)
+            analyzed += 1
+        return ranges
 
     def inline(callee, args):
         charge()
@@ -527,7 +540,14 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 inputs = tuple(ids[i] for i in node.inputs)
                 if inputs != node.inputs:
                     node = replace(node, inputs=inputs)
-            ids.append(append(node))
+            if (node.kind == 'if' and pure_helper and token_count <= 64
+                    and len(nodes) <= 64 and len(graph.values) <= 64):
+                # Charge the original node once, just as on a cached call.
+                # Only earlier values can be inputs to this condition.
+                charge()
+                ids.append(conditional(node.condition, node.inputs, intern))
+            else:
+                ids.append(append(node))
         result = ids[graph.result]
         if pure:
             # A hit must consume the same expansion budget as a full replay.
@@ -645,21 +665,22 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
 
     pure_helper = not entry and not header.io and dtype == 'int'
 
-    def reduced_branch(tree, inputs):
+    def reduced_branch(tree, inputs, emit):
         kind = tree[0]
         if kind == 'ref':
             return inputs[tree[1]]
         if kind == 'lit':
-            return append(Value('literal', 'int', integer=tree[1]))
-        operands = tuple(reduced_branch(t, inputs) for t in tree[1:])
-        return append(Value(kind, 'int', operands))
+            return emit(Value('literal', 'int', integer=tree[1]))
+        operands = tuple(reduced_branch(t, inputs, emit) for t in tree[1:])
+        return emit(Value(kind, 'int', operands))
 
-    def conditional(tree, inputs):
+    def conditional(tree, inputs, emit=append):
         if pure_helper and token_count <= 64:
-            tree, inputs = canonical_condition(tree, inputs)
+            facts = caller_ranges() if len(nodes) <= 64 and (calls or emit is intern) else None
+            tree, inputs = canonical_condition(tree, inputs, facts)
             if tree[0] != 'if':
-                return reduced_branch(tree, inputs)
-        return append(Value('if', 'int', inputs, condition=tree))
+                return reduced_branch(tree, inputs, emit)
+        return emit(Value('if', 'int', inputs, condition=tree))
 
     def primary(depth):
         if depth > 64:

@@ -366,6 +366,38 @@ class Session:
                         return invalidate(self._keys, current, self._records), {name: checked}
         return invalidate(self._keys, current, self._records), {}
 
+    def _propagate(self, dirty, checked, source, functions, get_body):
+        """Prune unchanged paths after a single checked helper edit."""
+        if not checked or len(dirty) == 1:
+            return
+        # build_ir records each function after all of its callees. Only the
+        # edited function can have new edges, and it was checked by _plan.
+        latest = self._records.copy()
+        latest.update(checked)
+        changed = set(checked)
+        for name, (previous, children, _) in self._records.items():
+            if name not in dirty or name in checked:
+                continue
+            affected = changed.intersection(children)
+            if not affected:
+                dirty.remove(name)
+                continue
+            sig = functions[name]
+            if (name != 'main' and not sig.io and sig.input == 'int'
+                    and affected.issubset(checked)):
+                tokens = get_body(name)
+                if len(tokens) <= 64:
+                    record = check_helper(source, sig, tokens, functions, latest)
+                    if record is not None:
+                        checked[name] = latest[name] = record
+                        if record[0] == previous:
+                            # Keep the new expansion cost even if the value
+                            # graph is unchanged. Other paths may still change.
+                            continue
+            # Unknown results must propagate too. Never check an ancestor
+            # against stale input from an unchecked changed child.
+            changed.add(name)
+
     def _caller_tokens(self, sig):
         # The edited function occupies separate lines. Caller lines still
         # exist in the snapshot, but their pooled origins may have moved.
@@ -415,12 +447,17 @@ class Session:
             current[name] = function_key(local, table[name], len(current) > 1)
             functions = self._functions | table
             dirty, checked = self._plan(local, current, functions, reader.bodies)
-            reuse = {k: v for k, v in self._records.items() if k not in dirty}
             callers = part.callers.copy()
-            for caller in dirty - {name}:
+
+            def caller_body(caller):
                 if caller not in callers:
                     callers[caller] = self._caller_tokens(self._functions[caller])
-                reader.bodies[caller] = callers[caller]
+                return callers[caller]
+
+            self._propagate(dirty, checked, self._source, functions, caller_body)
+            reuse = {k: v for k, v in self._records.items() if k not in dirty}
+            for caller in dirty - {name} - checked.keys():
+                reader.bodies[caller] = caller_body(caller)
             records = {}
             entry = build_ir(self._source, functions, reader.bodies, symbols(False),
                              reuse=reuse | checked, record=records, source_overrides={name: local})
@@ -470,13 +507,20 @@ class Session:
         declarations = read_table(reader), reader.bodies, symbols(False)
         current = keys(source, declarations[0])
         dirty, checked = self._plan(source, current, declarations[0], reader.bodies)
+
+        def caller_body(name):
+            if name not in reader.bodies:
+                reader.bodies[name] = lines.collect(*reader.deferred[name])
+            return reader.bodies[name]
+
+        self._propagate(dirty, checked, source, declarations[0], caller_body)
         reuse = {k: v for k, v in self._records.items() if k not in dirty}
         skipped = 0
-        for name, bounds in reader.deferred.items():
+        for name in reader.deferred:
             if name in reuse:
                 skipped += reader.spans[name][1]
             else:
-                reader.bodies[name] = lines.collect(*bounds)
+                caller_body(name)
         records = {}
         try:
             entry = build_ir(source, *declarations, reuse=reuse | checked, record=records)

@@ -105,6 +105,12 @@ def cross_function(size):
             'fn main(x:int){' + terms + '}')
 
 
+def cancellation(size):
+    terms = '+'.join(f'diff(n+{i})' for i in range(size))
+    return ('fn shift(x:int){x+1}\nfn diff(x:int){shift(x+1)-shift(x)}\n'
+            'fn main(n:int){' + terms + '}')
+
+
 def benchmark_edits():
     base = source(None)
     print('change,session_compile_ms,session_edit_ms')
@@ -128,6 +134,10 @@ def benchmark_edits():
         for expr in ('x*x+2*x*y+y*y', 'x*x-2*x*y+y*y'):
             print(f'{size} cross-function calls to {expr}',
                   *measure_edit(src, src.index(call), call, expr), sep=',')
+        src = cancellation(size)
+        for expr in ('x+2', 'x*2'):
+            print(f'{size} difference calls with {expr}',
+                  *measure_edit(src, src.index('x+1'), 'x+1', expr), sep=',')
     long = long_suffix()[0]
     for name, src, offset, old, new in [
             ('helper', base, base.index('n*6+0') + 4, '0', '1'),

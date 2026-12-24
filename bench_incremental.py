@@ -78,6 +78,13 @@ def measure_edit(source, offset, before, after, repeats=31):
     return tuple(median(t) / 1e6 for t in times)
 
 
+def paired_changes(size, balanced):
+    terms = '+'.join(f'gap(n+{i})' for i in range(size))
+    src = ('fn a(x:int){x+5}\nfn b(x:int){x+2}\nfn gap(x:int){a(x)-b(x)}\n'
+           'fn main(n:int){' + terms + '}')
+    return [src, src.replace('x+5', 'x+105').replace('x+2', 'x+102' if balanced else 'x+103')]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -87,6 +94,10 @@ def benchmark_builds():
                        ('all', base.replace('n*', 'n+').replace('f0(x)', 'f0(x+1)'))]:
         print(name, *measure([text, base]), sep=',')
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
+    for size in (1, 32, 128):
+        for balanced in (True, False):
+            print(f'paired {size} balanced={balanced}',
+                  *measure(paired_changes(size, balanced)), sep=',')
 
 
 def semantic_source(size):

@@ -925,3 +925,79 @@ class PropagationTests(unittest.TestCase):
         result = s.compile(edited)
         self.assertEqual(result.reused, ())
         self.assertEqual(result.code, cold(edited))
+
+
+class BatchEditTests(unittest.TestCase):
+    src = ('fn main(x:int){gap(x)*3}\nfn gap(x:int){a(x)-b(x)}\n'
+           'fn a(x:int){x+5}\nfn b(x:int){x+2}')
+
+    def edits(self, a='105', b='102'):
+        return [dict(start=self.src.index('+'+n)+1, end=self.src.index('+'+n)+2, text=t)
+                for n, t in [('2', b), ('5', a)]]
+
+    def test_offset_changes_cancel_at_join(self):
+        s = Session()
+        first = s.compile(self.src)
+        after = self.src.replace('+5', '+105').replace('+2', '+102')
+        with patch('incremental.emit', side_effect=AssertionError):
+            result = s.edit_many(self.edits())
+        self.assertEqual(result.rebuilt, ('gap', 'a', 'b'))
+        self.assertEqual(result.reused, ('main',))
+        self.assertFalse(result.emitted)
+        self.assertEqual(result.code, first.code)
+        self.assertEqual(result.code, cold(after))
+        self.assertEqual(s._materialize(), after)
+        result = s.compile(self.src.replace('+2', '+3'))
+        self.assertTrue(result.emitted)
+        self.assertEqual(result.code, cold(self.src.replace('+2', '+3')))
+
+    def test_edited_parent_and_new_forward_dependency(self):
+        s = Session()
+        original = 'fn main(x:int){b(x)+a(x)}\nfn b(x:int){x+2}\nfn a(x:int){x+1}'
+        s.compile(original)
+        changed = original.replace('x+2', 'a(x)+1').replace('x+1', 'x+10')
+        result = s.compile(changed)
+        self.assertEqual(result.code, cold(changed))
+        self.assertEqual(result.rebuilt, ('main', 'b', 'a'))
+        fresh = Session()
+        fresh.compile(changed)
+        self.assertEqual(s._records, fresh._records)
+        balanced = changed.replace('x+10', 'x+11').replace('a(x)+1', 'a(x)+0')
+        self.assertEqual(s.compile(balanced).code, cold(balanced))
+
+    def test_both_edits_required_and_failure_is_atomic(self):
+        s = Session()
+        s.compile(self.src)
+        bad = self.edits(b='missing')
+        for edits in [bad, [], None, [{}], self.edits()*2,
+                      [dict(start=False, end=1, text='')],
+                      [dict(start=0, end=3, text=''), dict(start=2, end=2, text='a')]]:
+            with self.assertRaises(ValueError):
+                s.edit_many(edits)
+            self.assertEqual(s._materialize(), self.src)
+        self.assertFalse(s.edit_many(self.edits()).emitted)
+
+    def test_batch_after_pending_edit_and_cycle_recovery(self):
+        s = Session()
+        s.compile(self.src)
+        pos = self.src.index('+5')+1
+        s.edit(pos, pos+1, '100')
+        current = self.src.replace('+5', '+100')
+        def swap(a, b):
+            return [dict(start=current.index(v), end=current.index(v)+len(v), text=t)
+                    for v, t in [('x+100', a), ('x+2', b)]]
+        with self.assertRaisesRegex(ValueError, 'recursive call'):
+            s.edit_many(swap('b(x)', 'a(x)'))
+        self.assertEqual(s._materialize(), current)
+        self.assertEqual(s.edit_many(swap('x+5', 'x+2')).code, cold(self.src))
+
+    def test_json_batch(self):
+        messages = [dict(source=self.src), dict(source=self.src, edits=self.edits()),
+                    dict(edits=self.edits(), code=False)]
+        out = subprocess.check_output([sys.executable, ROOT/'incremental.py'], text=True,
+                                      input=''.join(json.dumps(m)+'\n' for m in messages))
+        first, bad, final = map(json.loads, out.splitlines())
+        self.assertTrue(first['ok'])
+        self.assertFalse(bad['ok'])
+        self.assertEqual(final['reused'], ['main'])
+        self.assertNotIn('code', final)

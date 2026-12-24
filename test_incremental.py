@@ -1068,3 +1068,65 @@ class ConditionalEditTests(unittest.TestCase):
         with self.assertRaises(ValueError) as actual:
             s.compile(bad)
         self.assertEqual(str(actual.exception), str(expected.exception))
+
+
+class UnreachableEditTests(unittest.TestCase):
+    def test_dead_edit_and_removal(self):
+        prefix = 'fn pick(x:int){'
+        suffix = '} fn main(n:int){pick(n)}'
+        expr = 'if x>10 {if x>5 {100} else {200}} else {0}'
+        s = Session()
+        first = s.compile(prefix+expr+suffix)
+        for new in (expr.replace('200', '300'), 'if x>10 {100} else {0}'):
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(len(prefix), len(prefix)+len(expr), new)
+            self.assertEqual(result.rebuilt, ('pick',))
+            self.assertFalse(result.emitted)
+            self.assertEqual(first.code, cold(prefix+new+suffix))
+            expr = new
+
+    def test_order_exclusions_and_slot_compaction(self):
+        prefix = 'fn f(a:int,b:int,c:int,d:int){'
+        suffix = '} fn main(x:int){f(1,x,3,4)}'
+        for old, new in [
+            ('if b<c {if c<=b {a} else {d-b}} else {c}', 'if b<c {d-b} else {c}'),
+            ('if b!=3 {if b==3 {a} else {b}} else {c}', 'if b!=3 {b} else {c}'),
+            ('if b<c {if c<d {if b>=d {a} else {d}} else {c}} else {b}',
+             'if b<c {if c<d {d} else {c}} else {b}'),
+            ('if b==b {b} else {a}', 'b'),
+            ('if b!=b {a} else {42}', '42'),
+            ('if b<c {d-b} else {d-b}', 'd-b'),
+        ]:
+            with self.subTest(old=old):
+                s = Session()
+                first = s.compile(prefix+old+suffix)
+                src = prefix+new+suffix
+                self.assertEqual(s.compile(src).reused, ('main',))
+                self.assertEqual(first.code, cold(src))
+
+    def test_live_boundary_and_unbounded_input(self):
+        from axiom import compile_fn
+        for k in (-2147483648, 10, 2147483647):
+            src = (f'fn f(x:int){{if x>={k} {{if x>{k} {{1}} else {{2}}}} else {{0}}}}'
+                   ' fn main(n:int){f(n)}')
+            s = Session()
+            s.compile(src.replace('{2}', '{3}'))
+            result = s.compile(src)
+            self.assertEqual(result.rebuilt, ('f', 'main'))
+            self.assertEqual(result.code, cold(src))
+            fn = compile_fn(parse_ir(src).optimize(), 'auto')
+            self.assertEqual([fn(n) for n in (-2**180, k-1, k, k+1, 2**180)],
+                             [0, 0, 2, 1, 1])
+
+    def test_dead_branch_still_checked(self):
+        src = 'fn f(x:int){if x<0 {if x>=0 {99} else {x}} else {0}} fn main(n:int){f(n)}'
+        s = Session()
+        s.compile(src)
+        i = src.index('99')
+        for bad in ('missing', '2147483648', 'x+'):
+            with self.assertRaises(ValueError) as expected:
+                cold(src.replace('99', bad))
+            with self.assertRaises(ValueError) as actual:
+                s.edit(i, i+2, bad)
+            self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertFalse(s.edit(i, i+2, '88').emitted)

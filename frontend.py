@@ -645,9 +645,20 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
 
     pure_helper = not entry and not header.io and dtype == 'int'
 
+    def reduced_branch(tree, inputs):
+        kind = tree[0]
+        if kind == 'ref':
+            return inputs[tree[1]]
+        if kind == 'lit':
+            return append(Value('literal', 'int', integer=tree[1]))
+        operands = tuple(reduced_branch(t, inputs) for t in tree[1:])
+        return append(Value(kind, 'int', operands))
+
     def conditional(tree, inputs):
         if pure_helper and token_count <= 64:
             tree, inputs = canonical_condition(tree, inputs)
+            if tree[0] != 'if':
+                return reduced_branch(tree, inputs)
         return append(Value('if', 'int', inputs, condition=tree))
 
     def primary(depth):

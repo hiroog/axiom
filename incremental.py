@@ -250,24 +250,33 @@ def invalidate(previous, current, records):
     return dirty
 
 
-def check_leaf(source, sig, tokens):
-    """Parse without following calls. The normal traversal charges this cost."""
+def check_helper(source, sig, tokens, functions, records):
+    """Speculatively inline unchanged callees and record the new direct edges."""
+    children = {}
     cost = 0
 
     def charge(amount=1):
         nonlocal cost
         cost += amount
+        if cost > 65536:
+            raise ValueError('function expansion exceeds 65536 operations')
 
-    def reject_call(*args, **kwargs):
-        raise ValueError('requires dependency traversal')
+    def cached_call(name, *, allow_io):
+        if (name == sig.name or name not in records or functions[name].io
+                or functions[name].input != 'int'):
+            raise ValueError('requires dependency traversal')
+        children.setdefault(name, None)
+        return records[name][0]
 
     try:
-        graph = parse_body(source, sig, tokens, False, True, reject_call, charge,
+        graph = parse_body(source, sig, tokens, False, True, cached_call, charge,
                            symbols(False), False)
     except (ValueError, RecursionError):
         # Let the regular traversal handle new dependencies and diagnostics.
         return None
-    return graph, (), cost
+    # build_ir replays these edges even on an equal graph. A new indirect
+    # cycle, nesting overflow or excessive expansion aborts before publication.
+    return graph, tuple(children), cost
 
 
 @dataclass(slots=True)
@@ -340,17 +349,17 @@ class Session:
         return self._update(source, None)
 
     def _plan(self, source, current, functions, bodies):
-        """Check one changed pure leaf before invalidating its callers."""
+        """Check one changed pure helper before invalidating its callers."""
         if len(current) > 1 and self._keys.keys() == current.keys():
             changed = [n for n in current if current[n] != self._keys[n]]
             if len(changed) == 1:
                 name = changed[0]
                 sig = functions[name]
-                previous, children, _ = self._records[name]
-                if (name != 'main' and not children and not sig.io and sig.input == 'int'
+                previous = self._records[name][0]
+                if (name != 'main' and not sig.io and sig.input == 'int'
                         and current[name][:-1] == self._keys[name][:-1]
                         and name in bodies and len(bodies[name]) <= 64):
-                    checked = check_leaf(source, sig, bodies[name])
+                    checked = check_helper(source, sig, bodies[name], functions, self._records)
                     if checked is not None:
                         if checked[0] == previous:
                             return {name}, {name: checked}
@@ -404,14 +413,14 @@ class Session:
                 return None
             current = self._keys.copy()
             current[name] = function_key(local, table[name], len(current) > 1)
-            dirty, checked = self._plan(local, current, table, reader.bodies)
+            functions = self._functions | table
+            dirty, checked = self._plan(local, current, functions, reader.bodies)
             reuse = {k: v for k, v in self._records.items() if k not in dirty}
             callers = part.callers.copy()
             for caller in dirty - {name}:
                 if caller not in callers:
                     callers[caller] = self._caller_tokens(self._functions[caller])
                 reader.bodies[caller] = callers[caller]
-            functions = self._functions | table
             records = {}
             entry = build_ir(self._source, functions, reader.bodies, symbols(False),
                              reuse=reuse | checked, record=records, source_overrides={name: local})

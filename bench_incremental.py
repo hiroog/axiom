@@ -94,6 +94,11 @@ def semantic_source(size):
     return 'fn double(x:int){x*2}\nfn main(x:int){' + terms + '}'
 
 
+def two_inputs(size):
+    terms = '+'.join(f'square(x,{i})' for i in range(size))
+    return 'fn square(x:int,y:int){(x+y)*(x+y)}\nfn main(x:int){' + terms + '}'
+
+
 def benchmark_edits():
     base = source(None)
     print('change,session_compile_ms,session_edit_ms')
@@ -106,6 +111,11 @@ def benchmark_edits():
         src = src.replace('double', 'square').replace('x*2', square)
         for expr in ('x*x+2*x+1', 'x*x+2*x+2', 'let y=x+1; y*y', 'let y=x+2; y*y'):
             print(f'{size} square calls to {expr}',
+                  *measure_edit(src, src.index(square), square, expr), sep=',')
+        src = two_inputs(size)
+        square = '(x+y)*(x+y)'
+        for expr in ('x*x+2*x*y+y*y', 'x*x-2*x*y+y*y'):
+            print(f'{size} two-input calls to {expr}',
                   *measure_edit(src, src.index(square), square, expr), sep=',')
     long = long_suffix()[0]
     for name, src, offset, old, new in [

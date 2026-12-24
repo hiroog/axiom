@@ -94,3 +94,40 @@ class OffsetTests(unittest.TestCase):
         p = parse('fn main(x:int){'+body+'let y=x+k8; if y>x {1} else {0}}')
         self.assertEqual(comparisons(p), 1)
         self.assertEqual(compile_fn(p, 'auto')(-2**300), 1)
+
+
+class AffineComparisonTests(unittest.TestCase):
+    def test_equivalent_coefficients(self):
+        cases = [('x*2+3', 'x+x+5', 3, 5),
+                 ('-2*(x+1)', '0-x-x-2', -2, -2),
+                 ('(x+y)*2+1', 'y+y+2*x', 1, 0),
+                 ('3*(x-y)+y', 'x+x+x-y-y', 0, 0),
+                 ('(x+y)*0', 'x-x', 0, 0),
+                 ('x*x+x*x', '2*(x*x)+1', 0, 1)]
+        for left, right, a, b in cases:
+            for op, compare in OPS.items():
+                with self.subTest(left=left, right=right, op=op):
+                    g = parse(f'fn main(x:int,y:int){{let a={left}; let b={right}; '
+                              f'if a{op}b {{1}} else {{0}}}}')
+                    self.assertEqual(comparisons(g, 'staged'), 1)
+                    self.assertEqual(comparisons(g), 0)
+                    fn = compile_fn(g, 'auto')
+                    for args in ((0, 1), (2**300, -2**240), (-2**300, 2**300)):
+                        self.assertEqual(fn(args), int(compare(a, b)))
+
+    def test_unproven_relations_stay_dynamic(self):
+        for other in ('3*x+5', '2*y+5', 'x*y+5', 'x*x+5', '2*(x-y)+5'):
+            with self.subTest(other=other):
+                g = parse('fn main(x:int,y:int){let a=2*x+3; let b='+other+
+                          '; if a<b {1} else {0}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for pair in product((-2**300, -2, 0, 2, 2**300), repeat=2):
+                    self.assertEqual(fast(pair), ref(pair))
+
+    def test_coefficient_budget_does_not_truncate(self):
+        body = 'let v0=x;' + ''.join(f'let v{i+1}=v{i}*65536;' for i in range(16))
+        g = parse('fn main(x:int){'+body+'let a=v16+x; if a>x {1} else {0}}')
+        self.assertEqual(comparisons(g), 1)
+        fn = compile_fn(g, 'auto')
+        self.assertEqual([fn(x) for x in (-1, 0, 1)], [0, 0, 1])

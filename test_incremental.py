@@ -1243,3 +1243,26 @@ class OffsetEditTests(unittest.TestCase):
         result = s.compile(edited)
         self.assertIn('main', result.rebuilt)
         self.assertEqual(result.code, cold(edited))
+
+
+class AffineEditTests(unittest.TestCase):
+    def test_equal_then_different_slopes(self):
+        from axiom import compile_fn
+        src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
+               'fn next_value(n:int){pick(2*n+3,n+n+5)}\nfn main(n:int){next_value(n)}')
+        for local in (False, True):
+            s = Session()
+            first = s.compile(src)
+            pos = src.index('200')
+            edited = src.replace('200', '300')
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(pos, pos+3, '300') if local else s.compile(edited)
+            self.assertEqual(result.reused, ('main',))
+            self.assertEqual(first.code, cold(edited))
+            changed = edited.replace('2*n', '3*n')
+            result = s.compile(changed)
+            self.assertIn('main', result.rebuilt)
+            self.assertEqual(result.code, cold(changed))
+            fn = compile_fn(parse_ir(changed), 'auto')
+            for x in (-2**300, 1, 2, 3, 2**300):
+                self.assertEqual(fn(x), x+x+5 if x < 2 else 300)

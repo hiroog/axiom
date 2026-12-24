@@ -115,6 +115,13 @@ def offset_changes(size, dead):
     return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
 
 
+def affine_changes(size, dead):
+    terms = '+'.join(f'next_value(n+{i})' for i in range(size))
+    src = ('fn pick(x:int,y:int){if y>x {y+100} else {200}}\n'
+           'fn next_value(n:int){pick(n*2+3,n+n+5)}\nfn main(n:int){' + terms + '}')
+    return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -126,6 +133,8 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
     for size in (1, 32, 128):
         for balanced in (True, False):
+            print(f'affine {size} dead={balanced}',
+                  *measure(affine_changes(size, balanced)), sep=',')
             print(f'offset {size} dead={balanced}',
                   *measure(offset_changes(size, balanced)), sep=',')
             print(f'caller-range {size} dead={balanced}',

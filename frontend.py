@@ -501,13 +501,13 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         return index
 
     ranges = {}
-    offsets = {}
+    forms = {}
     analyzed = 0
 
     def analyze_prefix():
         nonlocal analyzed
         while analyzed < len(nodes):
-            analyze_scalar_node(analyzed, nodes[analyzed], ranges, offsets)
+            analyze_scalar_node(analyzed, nodes[analyzed], ranges, forms)
             analyzed += 1
 
     def inline(callee, args):
@@ -678,7 +678,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         if pure_helper and token_count <= 64:
             if len(nodes) <= 64:
                 analyze_prefix()
-                tree, inputs = canonical_condition(tree, inputs, ranges, offsets)
+                tree, inputs = canonical_condition(tree, inputs, ranges, forms)
             else:
                 tree, inputs = canonical_condition(tree, inputs)
             if tree[0] != 'if':

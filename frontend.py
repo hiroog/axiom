@@ -3,7 +3,8 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 import re
 
-from conditions import CHAR, IF, literal, parse_if, parse_token_if, render, scalar_analysis
+from conditions import (CHAR, IF, canonical_condition, literal, parse_if,
+                        parse_token_if, render, scalar_analysis)
 from identities import Expansion, TooLarge
 from signatures import Signature, position, signatures
 from ranges import Bound, RANGE, endpoint
@@ -642,6 +643,13 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         if (tokens[index].start if index < token_count else end) != offset:
             fail('invalid expression boundary')
 
+    pure_helper = not entry and not header.io and dtype == 'int'
+
+    def conditional(tree, inputs):
+        if pure_helper and token_count <= 64:
+            tree, inputs = canonical_condition(tree, inputs)
+        return append(Value('if', 'int', inputs, condition=tree))
+
     def primary(depth):
         if depth > 64:
             fail('expression nesting exceeds 64')
@@ -662,10 +670,10 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             value = append(Value('literal', 'int', integer=number))
         elif t.text == 'if' and not bootstrap and peek(1) in COMPARISONS:
             tree, inputs = parse_token_if(peek, take, fail, resolve, nodes, priority)
-            value = append(Value('if', 'int', inputs, condition=tree))
+            value = conditional(tree, inputs)
         elif t.text == 'if' and bootstrap and IF.match(source, t.start):
             tree, inputs, offset = parse_if(source, t.start, resolve, nodes)
-            value = append(Value('if', 'int', inputs, condition=tree))
+            value = conditional(tree, inputs)
             skip_to(offset)
         elif scalar and t.text == 'range' and (match := RANGE.match(source, t.start)):
             bounds = tuple(endpoint(part, resolve) for part in match.groups())
@@ -737,7 +745,6 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         raise ValueError(f'{header.line}:{header.column}: {header.name}: declared {declared}, inferred {result}')
     # Canonicalize simple pure int helpers before inlining, so cold and
     # incremental callers see exactly the same nodes and expansion costs.
-    pure_helper = not entry and not header.io and dtype == 'int'
     # Inlined pure callees already refer to caller value IDs. Bound their
     # combined size too, since a short call can expand to a large graph.
     if pure_helper and token_count <= 64 and (not calls or len(nodes) <= 64):

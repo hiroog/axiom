@@ -738,7 +738,9 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     # Canonicalize simple pure int helpers before inlining, so cold and
     # incremental callers see exactly the same nodes and expansion costs.
     pure_helper = not entry and not header.io and dtype == 'int'
-    if pure_helper and not calls and token_count <= 64:
+    # Inlined pure callees already refer to caller value IDs. Bound their
+    # combined size too, since a short call can expand to a large graph.
+    if pure_helper and token_count <= 64 and (not calls or len(nodes) <= 64):
         # Bindings already refer to checked value IDs. A new polynomial graph
         # has its own IDs, so only the parameters survive the rewrite.
         if len(params) == 1:

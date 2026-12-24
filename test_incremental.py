@@ -622,7 +622,8 @@ class SemanticEditTests(unittest.TestCase):
         s = Session()
         s.compile(src)
         edited = src.replace('x*2', 'g(x)')
-        self.assertEqual(s.compile(edited).rebuilt, ('f', 'main'))
+        self.assertEqual(s.compile(edited).rebuilt, ('f',))
+        self.assertEqual(s._records['f'][1], ('g',))
         changed = edited.replace('x+x', 'x+1')
         result = s.compile(changed)
         self.assertEqual(result.rebuilt, ('g', 'f', 'main'))
@@ -744,7 +745,7 @@ class BindingEditTests(unittest.TestCase):
         src = 'fn g(x:int){x+1}\nfn f(x:int){x}\nfn main(x:int){f(x)}'
         s.compile(src)
         result = s.compile(src.replace('{x}', '{let unused=g(x); x}'))
-        self.assertEqual(result.rebuilt, ('f', 'main'))
+        self.assertEqual(result.rebuilt, ('f',))
         self.assertEqual(s._records['f'][1], ('g',))
 
     def test_degree_limit_keeps_original_graph_and_bindings(self):
@@ -805,3 +806,55 @@ class MultivariateEditTests(unittest.TestCase):
             s.compile(src)
             self.assertIn('a', dict(s._records['f'][0].names))
             self.assertEqual(compile_fn(parse_ir(src).optimize(), 'auto')(100), expected(100))
+
+
+class CrossFunctionEditTests(unittest.TestCase):
+    def test_add_and_remove_edge_then_change_callee(self):
+        prefix = 'fn square(x:int){x*x}\nfn f(x:int,y:int){'
+        suffix = '}\nfn main(x:int){f(x,3)}'
+        direct, call = 'x*x+2*x*y+y*y', 'square(x+y)'
+        for local in (False, True):
+            for old, new in [(direct, call), (call, direct)]:
+                s = Session()
+                initial = s.compile(prefix+old+suffix)
+                src = prefix+new+suffix
+                with patch('incremental.emit', side_effect=AssertionError), \
+                     patch.object(s, '_caller_tokens', side_effect=AssertionError):
+                    result = (s.edit(len(prefix), len(prefix)+len(old), new)
+                              if local else s.compile(src))
+                self.assertEqual(result.rebuilt, ('f',))
+                self.assertEqual(initial.code, cold(src))
+                self.assertEqual(s._records['f'][1], ('square',) if new == call else ())
+                pos = src.index('x*x')
+                result = s.edit(pos, pos+3, 'x*x+1')
+                expected = ('square', 'f', 'main') if new == call else ('square',)
+                self.assertEqual(result.rebuilt, expected)
+                self.assertEqual(result.emitted, new == call)
+                self.assertEqual(result.code, cold(src.replace('x*x', 'x*x+1', 1)))
+
+    def test_distributed_calls_and_repeated_edges(self):
+        prefix = 'fn sq(a:int){a*a}\nfn f(x:int,y:int){'
+        suffix = '}\nfn main(n:int){f(n,5)}'
+        s = Session()
+        s.compile(prefix+'sq(x+y)'+suffix)
+        src = prefix+'sq(x)+2*x*y+sq(y)'+suffix
+        result = s.compile(src)
+        self.assertEqual(result.rebuilt, ('f',))
+        self.assertEqual(result.code, cold(src))
+        self.assertEqual(s._records['f'][1], ('sq',))
+        fresh = Session()
+        fresh.compile(src)
+        self.assertEqual(s._records['f'], fresh._records['f'])
+
+    def test_equal_graph_cannot_hide_cycle_or_io(self):
+        prefix = ('fn log(x:int) !io {x}\nfn g(x:int){f(x)}\nfn f(x:int){')
+        suffix = '}\nfn main(x:int){g(x)}'
+        s = Session()
+        first = s.compile(prefix+'x'+suffix)
+        for body in ('g(x)', 'f(x)', 'log(x)', 'missing(x)', 'g(x,x)'):
+            with self.assertRaises(ValueError) as expected:
+                cold(prefix+body+suffix)
+            with self.assertRaises(ValueError) as actual:
+                s.edit(len(prefix), len(prefix)+1, body)
+            self.assertEqual(str(actual.exception), str(expected.exception))
+        self.assertEqual(s.edit(len(prefix), len(prefix)+1, 'x+0').code, first.code)

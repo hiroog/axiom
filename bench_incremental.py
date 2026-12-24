@@ -99,6 +99,12 @@ def two_inputs(size):
     return 'fn square(x:int,y:int){(x+y)*(x+y)}\nfn main(x:int){' + terms + '}'
 
 
+def cross_function(size):
+    terms = '+'.join(f'f(x,{i})' for i in range(size))
+    return ('fn square(x:int){x*x}\nfn f(x:int,y:int){square(x+y)}\n'
+            'fn main(x:int){' + terms + '}')
+
+
 def benchmark_edits():
     base = source(None)
     print('change,session_compile_ms,session_edit_ms')
@@ -117,6 +123,11 @@ def benchmark_edits():
         for expr in ('x*x+2*x*y+y*y', 'x*x-2*x*y+y*y'):
             print(f'{size} two-input calls to {expr}',
                   *measure_edit(src, src.index(square), square, expr), sep=',')
+        src = cross_function(size)
+        call = 'square(x+y)'
+        for expr in ('x*x+2*x*y+y*y', 'x*x-2*x*y+y*y'):
+            print(f'{size} cross-function calls to {expr}',
+                  *measure_edit(src, src.index(call), call, expr), sep=',')
     long = long_suffix()[0]
     for name, src, offset, old, new in [
             ('helper', base, base.index('n*6+0') + 4, '0', '1'),

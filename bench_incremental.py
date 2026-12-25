@@ -129,6 +129,13 @@ def quadratic_changes(size, dead):
     return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
 
 
+def square_changes(size, dead):
+    terms = '+'.join(f'next_value(n+{i})' for i in range(size))
+    src = ('fn pick(x:int,y:int){if y>x {y+100} else {200}}\n'
+           'fn next_value(n:int){pick(n,n+n*n+1)}\nfn main(n:int){' + terms + '}')
+    return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -140,6 +147,8 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
     for size in (1, 32, 128):
         for balanced in (True, False):
+            print(f'square {size} dead={balanced}',
+                  *measure(square_changes(size, balanced)), sep=',')
             print(f'quadratic {size} dead={balanced}',
                   *measure(quadratic_changes(size, balanced)), sep=',')
             print(f'affine {size} dead={balanced}',

@@ -155,12 +155,12 @@ def parse_if(source, pos, resolve, nodes):
     return tree, tuple(slots), pos
 
 
-def _slot_forms(inputs, forms):
+def _slot_forms(inputs, forms, ranges):
     """A missing form is an opaque value, identified only by its own IR ID."""
-    if forms and len(inputs) > 1 and any(v in forms for v in inputs):
+    if forms and any(v in forms for v in inputs):
         result = []
         for v in inputs:
-            terms = forms[v].copy() if v in forms else {(v,): 1}
+            terms = _operand_form(v, ranges, forms).copy()
             bias = terms.pop((), 0)
             result.append((terms, bias))
         return tuple(result)
@@ -203,7 +203,7 @@ def canonical_condition(tree, inputs, ranges=None, forms=None):
     if ranges:
         facts = {i: ranges[v] for i, v in enumerate(ordered)
                  if v in ranges and ranges[v] != UNKNOWN}
-    relations = _slot_forms(ordered, forms)
+    relations = _slot_forms(ordered, forms, ranges)
     if (not facts and not relations and yes[0] != 'if' and no[0] != 'if' and yes != no
             and right != ('ref', left)):
         return normalized, ordered
@@ -305,13 +305,17 @@ def _propagate(facts, order):
     return result
 
 
-def _arithmetic(op, left, right):
+def _arithmetic(op, left, right, *, square=False):
     a, b, _ = left
     c, d, _ = right
     if op == '+':
         lo, hi = a + c, b + d
     elif op == '-':
         lo, hi = a - d, b - c
+    elif square:
+        # The operands are the same value, not just equal intervals.
+        lo = 0 if a <= 0 <= b else min(a*a, b*b)
+        hi = max(a*a, b*b)
     else:
         # Zero times an open endpoint must not introduce a floating NaN.
         products = [x * y if x and y else 0 for x in (a, b) for y in (c, d)]
@@ -319,6 +323,26 @@ def _arithmetic(op, left, right):
     # Bound compiler work on repeated squaring. Runtime int stays exact.
     if any(isinstance(x, int) and x.bit_length() > 256 for x in (lo, hi)):
         return UNKNOWN
+    return lo, hi, frozenset()
+
+
+def _difference_range(left, right):
+    """Bound left - right after cancellation of shared monomials."""
+    a, x = left
+    b, y = right
+    lo = hi = x - y
+    for key in a.keys() | b.keys():
+        coefficient = a.get(key, 0) - b.get(key, 0)
+        if not coefficient:
+            continue
+        # Monomial IDs are sorted. Each factor must occur an even number
+        # of times, so x*x*y*y qualifies but x*x*x*y does not.
+        if key[::2] != key[1::2]:
+            return UNKNOWN
+        if coefficient > 0:
+            hi = UNKNOWN[1]
+        else:
+            lo = UNKNOWN[0]
     return lo, hi, frozenset()
 
 
@@ -330,16 +354,19 @@ def _analyze(tree, facts, order=None, relations=()):
         return tree, (tree[1], tree[1], frozenset())
     if tree[0] != 'if':
         op, a, b = tree
-        return tree, _arithmetic(op, _analyze(a, facts)[1], _analyze(b, facts)[1])
+        return tree, _arithmetic(op, _analyze(a, facts)[1], _analyze(b, facts)[1],
+                                 square=op == '*' and a == b)
     _, idx, op, k, yes, no = tree
 
+    difference = UNKNOWN
+    if relations:
+        rhs = relations[k[1]] if isinstance(k, tuple) else ({}, k)
+        difference = _difference_range(relations[idx], rhs)
+
     def branch(cmp):
+        if difference != UNKNOWN and restrict(difference, cmp, 0) is None:
+            return None
         if isinstance(k, tuple):
-            if relations:
-                a, x = relations[idx]
-                b, y = relations[k[1]]
-                if a == b and not OPS[cmp](x, y):
-                    return None
             assumed = _assume(order or ({}, ()), idx, cmp, k[1])
             if assumed is None:
                 return None
@@ -397,12 +424,13 @@ def analyze_scalar_node(i, node, ranges, forms):
         ranges[i] = node.integer, node.integer, frozenset()
     elif node.kind == 'if':
         facts = {j: ranges[v] for j, v in enumerate(node.inputs) if v in ranges}
-        relations = _slot_forms(node.inputs, forms)
+        relations = _slot_forms(node.inputs, forms, ranges)
         tree, ranges[i] = _analyze(node.condition, facts, relations=relations)
         return tree
     elif node.kind in ('+', '-', '*'):
         a, b = node.inputs
-        ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN))
+        ranges[i] = _arithmetic(node.kind, ranges.get(a, UNKNOWN), ranges.get(b, UNKNOWN),
+                                square=node.kind == '*' and a == b)
         if forms is not None:
             _record_form(i, node.kind, a, b, ranges, forms)
 

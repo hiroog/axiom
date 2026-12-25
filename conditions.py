@@ -3,6 +3,8 @@ import operator
 import re
 from fractions import Fraction
 
+from identities import Expansion, TooLarge
+
 OPS = {'<': operator.lt, '<=': operator.le, '>': operator.gt,
        '>=': operator.ge, '==': operator.eq, '!=': operator.ne}
 FLIP = {'<': '>', '>': '<', '<=': '>=', '>=': '<=', '==': '==', '!=': '!='}
@@ -156,7 +158,12 @@ def parse_if(source, pos, resolve, nodes):
 def _slot_forms(inputs, forms):
     """A missing form is an opaque value, identified only by its own IR ID."""
     if forms and len(inputs) > 1 and any(v in forms for v in inputs):
-        return tuple(forms.get(v, ({v: 1}, 0)) for v in inputs)
+        result = []
+        for v in inputs:
+            terms = forms[v].copy() if v in forms else {(v,): 1}
+            bias = terms.pop((), 0)
+            result.append((terms, bias))
+        return tuple(result)
     return ()
 
 
@@ -366,34 +373,22 @@ def simplify(tree, facts):
 def _operand_form(i, ranges, forms):
     lo, hi, _ = ranges.get(i, UNKNOWN)
     if lo == hi and isinstance(lo, int):
-        return {}, lo
-    return forms.get(i, ({i: 1}, 0))
+        return {(): lo} if lo else {}
+    return forms.get(i, {(i,): 1})
 
 
 def _record_form(i, op, a, b, ranges, forms):
-    """Track a bounded sum of IR values with integer coefficients plus a bias."""
-    left, x = _operand_form(a, ranges, forms)
-    right, y = _operand_form(b, ranges, forms)
-    if op == '*':
-        if left and right:
-            return
-        factors, scale = (right, x) if right else (left, y)
-        terms = {v: c*scale for v, c in factors.items()} if scale else {}
-        bias = x * y
-    else:
-        sign = 1 if op == '+' else -1
-        terms = left.copy()
-        for v, c in right.items():
-            coefficient = terms.get(v, 0) + sign*c
-            if coefficient:
-                terms[v] = coefficient
-            else:
-                terms.pop(v, None)
-        bias = x + sign*y
-    # On overflow of the analysis budget, future uses treat i as opaque.
-    if (len(terms) <= 8 and bias.bit_length() <= 256
+    """Expand monomials keyed by sorted IR IDs. The empty key is constant."""
+    left = _operand_form(a, ranges, forms)
+    right = _operand_form(b, ranges, forms)
+    try:
+        terms = Expansion().combine(left, op, right)
+    except TooLarge:
+        # Never use a partial expansion. Later operations can still refer to i.
+        return
+    if (len(terms) - (() in terms) <= 8
             and all(c.bit_length() <= 256 for c in terms.values())):
-        forms[i] = terms, bias
+        forms[i] = terms
 
 
 def analyze_scalar_node(i, node, ranges, forms):
@@ -413,7 +408,7 @@ def analyze_scalar_node(i, node, ranges, forms):
 
 
 def scalar_analysis(graph):
-    """Carry joined ranges and bounded affine forms across scalar IR nodes."""
+    """Carry joined ranges and bounded polynomial forms across scalar IR nodes."""
     ranges = {0: I32} if graph.scalar else {}
     trees = {}
     forms = {} if any(n.kind == 'if' for n in graph.values) else None

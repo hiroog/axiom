@@ -131,3 +131,45 @@ class AffineComparisonTests(unittest.TestCase):
         self.assertEqual(comparisons(g), 1)
         fn = compile_fn(g, 'auto')
         self.assertEqual([fn(x) for x in (-1, 0, 1)], [0, 0, 1])
+
+
+class PolynomialComparisonTests(unittest.TestCase):
+    def test_expanded_products(self):
+        cases = [('(x+1)*(x+1)', 'x*x+2*x', 1),
+                 ('(x-y)*(x+y)', 'x*x-y*y', 0),
+                 ('(x-2)*(y+3)', 'y*x+3*x-2*y', -6),
+                 ('(x+y)*(x+y)*(x+y)', 'x*x*x+3*x*x*y+3*x*y*y+y*y*y', 0),
+                 ('(x*x-1)*(x*x-1)', 'x*x*x*x-2*x*x', 1)]
+        for left, right, delta in cases:
+            for op, compare in OPS.items():
+                with self.subTest(left=left, op=op):
+                    g = parse(f'fn main(x:int,y:int){{let a={left}; let b={right}; '
+                              f'if a{op}b {{1}} else {{0}}}}')
+                    self.assertEqual(comparisons(g, 'staged'), 1)
+                    self.assertEqual(comparisons(g), 0)
+                    fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                    for args in ((0, 0), (-3, 2), (2**300, -2**240)):
+                        self.assertEqual(fast(args), int(compare(delta, 0)))
+                        self.assertEqual(fast(args), ref(args))
+
+    def test_no_partial_expansion(self):
+        for left, right in [('(x+1)*(x+1)', 'x*x+3*x'),
+                            ('(x-y)*(x+y)', 'x*x-y*x'),
+                            ('x*x*x*x*x', 'x*x*x*x'),
+                            ('(x+y+1)*(x+y+1)', 'x*x+2*y*x+y*y+2*x')]:
+            with self.subTest(left=left, right=right):
+                g = parse(f'fn main(x:int,y:int){{let a={left}; let b={right}; '
+                          'if a>b {1} else {0}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                for args in product((-2**240, -1, 0, 1, 2, 2**240), repeat=2):
+                    self.assertEqual(fast(args), ref(args))
+
+    def test_term_limit_keeps_full_value(self):
+        g = parse('fn main(x:int,y:int,z:int,w:int){let a=(x+y+z+w)*(x+y+z+w);'
+                  'let b=x*x+y*y+z*z+w*w+2*x*y+2*x*z+2*x*w+2*y*z;'
+                  'if a==b {1} else {0}}')
+        self.assertEqual(comparisons(g), 1)
+        fn = compile_fn(g, 'auto')
+        self.assertEqual(fn((1, 2, 3, 0)), 1)
+        self.assertEqual(fn((1, 2, 3, 4)), 0)

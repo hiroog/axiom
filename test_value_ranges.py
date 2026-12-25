@@ -43,7 +43,10 @@ class ValueRanges(unittest.TestCase):
     def test_limit_only_affects_analysis(self):
         body = 'let x0=2;' + ''.join(f'let x{i+1}=x{i}*x{i};' for i in range(10))
         p = parse('fn f(a:int){' + body + 'x10}')
-        self.assertEqual(scalar_analysis(p)[1][p.result], UNKNOWN)
+        ranges = scalar_analysis(p)[1]
+        self.assertEqual(ranges[dict(p.names)['x8']], UNKNOWN)
+        # A later square recovers the sign without recovering the exact value.
+        self.assertEqual(ranges[p.result], (0, float('inf'), frozenset()))
         self.assertEqual(compile_fn(p, 'auto')(0), 2**1024)
 
     def test_all_comparisons(self):
@@ -173,3 +176,47 @@ class PolynomialComparisonTests(unittest.TestCase):
         fn = compile_fn(g, 'auto')
         self.assertEqual(fn((1, 2, 3, 0)), 1)
         self.assertEqual(fn((1, 2, 3, 4)), 0)
+
+
+class SquareSignTests(unittest.TestCase):
+    def test_zero_boundary(self):
+        for op, compare in OPS.items():
+            for shift in (-1, 0, 1):
+                with self.subTest(op=op, shift=shift):
+                    g = parse(f'fn main(x:int){{let a=x*x+({shift}); '
+                              f'if a{op}0 {{1}} else {{0}}}}')
+                    fn = compile_fn(g, 'auto')
+                    for x in (-2**300, -1, 0, 1, 2**300):
+                        self.assertEqual(fn(x), int(compare(x*x+shift, 0)))
+                    if shift >= 0:
+                        dynamic = shift == 0 and op in ('>', '<=', '==', '!=')
+                        self.assertEqual(comparisons(g), int(dynamic))
+
+    def test_squares_after_cancellation_and_in_branches(self):
+        cases = [('x+y+x*x+2*y*y+1', 'y+x', '>'),
+                 ('y+x', 'x+y+x*x+1', '<'),
+                 ('x-y-x*x', 'x-y', '<='),
+                 ('x*x*y*y+1', '0', '!='),
+                 ('(x-y)*(x-y)', '0', '>='),
+                 ('x*x*x*x', '0', '>='),
+                 ('0-x*x-1', '0', '<')]
+        for left, right, op in cases:
+            with self.subTest(left=left):
+                g = parse(f'fn main(x:int,y:int){{let a={left}; let b={right}; '
+                          f'if a{op}b {{1}} else {{0}}}}')
+                self.assertEqual(comparisons(g), 0)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for args in product((-2**240, -1, 0, 1, 2**240), repeat=2):
+                    self.assertEqual(fast(args), 1)
+                    self.assertEqual(fast(args), ref(args))
+        g = parse('fn main(x:int){let a=if x<0 {x*x} else {x}; if a<0 {1} else {0}}')
+        self.assertEqual(comparisons(g), 1)
+
+    def test_mixed_sign_and_odd_factors(self):
+        for expr in ('x*y', 'x*x*x*y', 'x*x-y*y', 'x*x*x', 'x*x+y'):
+            with self.subTest(expr=expr):
+                g = parse(f'fn main(x:int,y:int){{let a=x+{expr}; if a>=x {{1}} else {{0}}}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for args in product((-2**240, -1, 0, 1, 2**240), repeat=2):
+                    self.assertEqual(fast(args), ref(args))

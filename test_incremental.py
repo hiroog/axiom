@@ -1338,3 +1338,29 @@ class VertexEditTests(unittest.TestCase):
             fn = compile_fn(parse_ir(changed), 'auto')
             for n in (-2**180, 2, 3, 4, 2**180):
                 self.assertEqual(fn(n), 300 if n == 3 else n*n+9)
+
+
+class CoupledQuadraticEditTests(unittest.TestCase):
+    def test_reachability_on_diagonal(self):
+        from axiom import compile_fn
+        src = ('fn pick(a:int,b:int){if b>a {b} else {200}}\n'
+               'fn f(x:int,y:int){pick(2*x*y,x*x+y*y+1)}\n'
+               'fn main(x:int,y:int){f(x,y)}')
+        for local in (False, True):
+            s = Session()
+            first = s.compile(src)
+            edited = src.replace('200', '300')
+            pos = src.index('200')
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(pos, pos+3, '300') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('pick', 'f'))
+            self.assertEqual(result.reused, ('main',))
+            self.assertEqual(first.code, cold(edited))
+            changed = edited.replace('+1', '')
+            result = s.compile(changed)
+            self.assertIn('main', result.rebuilt)
+            self.assertEqual(result.code, cold(changed))
+            fn = compile_fn(parse_ir(changed), 'auto')
+            for x in (-2**200, -1, 0, 1, 2**200):
+                for y in (x, x-1, x+1):
+                    self.assertEqual(fn((x, y)), 300 if x == y else x*x+y*y)

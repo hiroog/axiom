@@ -143,6 +143,13 @@ def vertex_changes(size, dead):
     return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
 
 
+def coupled_changes(size, dead):
+    terms = '+'.join(f'next_value(n+{i},n*2)' for i in range(size))
+    src = ('fn pick(x:int,y:int){if y>x {y+100} else {200}}\n'
+           'fn next_value(x:int,y:int){pick(2*x*y,x*x+y*y+1)}\nfn main(n:int){' + terms + '}')
+    return [src, src.replace('{200}' if dead else '+100}', '{300}' if dead else '+300}')]
+
+
 def benchmark_builds():
     base = source(None)
     print('change,full_ms,incremental_ms,rebuilt,reused,lexed_lines,reused_lines,reused_declarations,skipped_body_tokens')
@@ -154,6 +161,8 @@ def benchmark_builds():
     print('long suffix', *measure(long_suffix(), repeats=9), sep=',')
     for size in (1, 32, 128):
         for balanced in (True, False):
+            print(f'coupled {size} dead={balanced}',
+                  *measure(coupled_changes(size, balanced)), sep=',')
             print(f'vertex {size} dead={balanced}',
                   *measure(vertex_changes(size, balanced)), sep=',')
             print(f'square {size} dead={balanced}',

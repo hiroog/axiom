@@ -271,3 +271,58 @@ class VertexTests(unittest.TestCase):
                                  min(values) if a > 0 else max(values))
         k = 2**200 + 7
         self.assertEqual(_integer_extremum(1, -2*k-1), -k*(k+1))
+
+
+class CoupledQuadraticTests(unittest.TestCase):
+    def test_rotated_and_shifted_squares(self):
+        cases = [('x*x-2*x*y+y*y+1', '0', '>'),
+                 ('2*x*y', 'x*x+y*y+1', '<'),
+                 ('4*x*x+12*x*y+9*y*y+4*x+6*y+1', '0', '>='),
+                 ('0', 'x*x+2*x*y+y*y+2*x+2*y+2', '<'),
+                 ('0-x*x+2*x*y-y*y-1', '0', '<'),
+                 ('2*x*x+3*x*y+2*y*y+1', '0', '>'),
+                 ('2*x*x+2*x*y+y*y-x', '0', '>='),
+                 ('x*x+2*x*y+y*y+x*x*x', 'x*x*x', '>=')]
+        for a, b, op in cases:
+            with self.subTest(a=a, b=b):
+                g = parse(f'fn main(x:int,y:int){{let a={a}; let b={b}; '
+                          f'if a{op}b {{1}} else {{0}}}}')
+                self.assertEqual(comparisons(g, 'staged'), 1)
+                self.assertEqual(comparisons(g), 0)
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                for args in product((-2**200, -3, -1, 0, 1, 2, 2**200), repeat=2):
+                    self.assertEqual(fast(args), 1)
+                    self.assertEqual(fast(args), ref(args))
+
+    def test_zero_boundary_and_unbounded_directions(self):
+        for expr in ('x*x-2*x*y+y*y', 'x*x-3*x*y+y*y+1',
+                     'x*x-2*x*y+y*y+x+1', 'x*x+x*y+1',
+                     'x*x-2*x*y+y*y+1-x*x*x', 'x*x+2*x*y+2*y*y-3'):
+            with self.subTest(expr=expr):
+                g = parse('fn main(x:int,y:int){let a='+expr+'; if a>0 {1} else {0}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                values = set()
+                for args in product((-2**240, -3, -1, 0, 1, 2, 2**240), repeat=2):
+                    values.add(fast(args))
+                    self.assertEqual(fast(args), ref(args))
+                self.assertEqual(values, {0, 1})
+
+    def test_third_variable_is_not_discarded(self):
+        g = parse('fn main(x:int,y:int,z:int){let a=x*x-2*x*y+y*y+1-z*z; '
+                  'if a>0 {1} else {0}}')
+        self.assertEqual(comparisons(g), 1)
+        fn = compile_fn(g, 'auto')
+        self.assertEqual([fn((3, 3, z)) for z in (0, 1, 2)], [1, 0, 0])
+
+    def test_bounds_contain_integer_values(self):
+        from conditions import _difference_range
+        keys = [(0, 0), (0, 1), (1, 1), (0,), (1,)]
+        for a, b, c, d, e in product(range(-2, 3), repeat=5):
+            if not b:
+                continue
+            terms = dict(zip(keys, (a, b, c, d, e)))
+            lo, hi, _ = _difference_range((terms, 1), ({}, 0))
+            for x, y in product(range(-3, 4), repeat=2):
+                value = a*x*x+b*x*y+c*y*y+d*x+e*y+1
+                self.assertTrue(lo <= value <= hi, (terms, x, y, lo, value, hi))

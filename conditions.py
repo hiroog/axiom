@@ -336,6 +336,46 @@ def _integer_extremum(quadratic, linear):
     return min(first, second) if quadratic > 0 else max(first, second)
 
 
+def _coupled_range(left, right, constant, pair):
+    """Bound a bivariate quadratic by completing the square in both orders."""
+    x, y = pair
+    a = left.get((x, x), 0) - right.get((x, x), 0)
+    b = left.get(pair, 0) - right.get(pair, 0)
+    c = left.get((y, y), 0) - right.get((y, y), 0)
+    d = left.get((x,), 0) - right.get((x,), 0)
+    e = left.get((y,), 0) - right.get((y,), 0)
+    supported = {(x,), (y,), (x, x), pair, (y, y)}
+    for key in (left.keys() | right.keys()) - supported:
+        if left.get(key, 0) != right.get(key, 0):
+            return UNKNOWN
+
+    # For P = ax² + bxy + cy² + dx + ey + f,
+    # 4aP = (2ax + by + d)² + (4ac-b²)y² + (4ae-2bd)y + 4af-d².
+    # The cross coefficient is nonzero, so det >= 0 implies a,c != 0.
+    det = 4*a*c - b*b
+    if det < 0:
+        return UNKNOWN
+
+    def residual(pivot, linear, other):
+        slope = 4*pivot*other - 2*b*linear
+        if not det and slope:
+            return None
+        minimum = _integer_extremum(det, slope) if det else 0
+        return minimum + 4*pivot*constant - linear*linear
+
+    first = residual(a, d, e)
+    second = residual(c, e, d)
+    if first is None or second is None:
+        return UNKNOWN
+    # Dropping a square gives a lower bound on the scaled polynomial.
+    # Divide with outward-safe integer rounding, reversing for negative pivots.
+    if a > 0:
+        lower = max(-((-first) // (4*a)), -((-second) // (4*c)))
+        return lower, UNKNOWN[1], frozenset()
+    upper = min(first // (4*a), second // (4*c))
+    return UNKNOWN[0], upper, frozenset()
+
+
 def _difference_range(left, right):
     """Bound left - right after cancellation of shared monomials."""
     a, x = left
@@ -355,6 +395,8 @@ def _difference_range(left, right):
             # adjust the bound from zero to the extremum of the pair.
             bound += _integer_extremum(quadratic, coefficient)
             continue
+        if len(key) == 2 and key[0] != key[1]:
+            return _coupled_range(a, b, x - y, key)
         # Monomial IDs are sorted. Each factor must occur an even number
         # of times, so x*x*y*y qualifies but x*x*x*y does not.
         if key[::2] != key[1::2]:

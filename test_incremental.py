@@ -1364,3 +1364,29 @@ class CoupledQuadraticEditTests(unittest.TestCase):
             for x in (-2**200, -1, 0, 1, 2**200):
                 for y in (x, x-1, x+1):
                     self.assertEqual(fn((x, y)), 300 if x == y else x*x+y*y)
+
+
+class MultivariateSquareEditTests(unittest.TestCase):
+    def test_diagonal_after_constant_removed(self):
+        from axiom import compile_fn
+        src = ('fn pick(a:int,b:int){if b>a {b} else {200}}\n'
+               'fn f(x:int,y:int,z:int){pick(x*y+y*z+z*x,x*x+y*y+z*z+1)}\n'
+               'fn main(x:int,y:int,z:int){f(x,y,z)}')
+        for local in (False, True):
+            s = Session()
+            first = s.compile(src)
+            edited = src.replace('200', '300')
+            pos = src.index('200')
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(pos, pos+3, '300') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('pick', 'f'))
+            self.assertEqual(result.reused, ('main',))
+            self.assertEqual(first.code, cold(edited))
+            changed = edited.replace('+1', '')
+            result = s.compile(changed)
+            self.assertIn('main', result.rebuilt)
+            self.assertEqual(result.code, cold(changed))
+            fn = compile_fn(parse_ir(changed), 'auto')
+            for x in (-2**200, -1, 0, 1, 2**200):
+                self.assertEqual(fn((x, x, x)), 300)
+                self.assertEqual(fn((x, x+1, x)), 2*x*x+(x+1)**2)

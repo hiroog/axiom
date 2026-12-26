@@ -326,3 +326,55 @@ class CoupledQuadraticTests(unittest.TestCase):
             for x, y in product(range(-3, 4), repeat=2):
                 value = a*x*x+b*x*y+c*y*y+d*x+e*y+1
                 self.assertTrue(lo <= value <= hi, (terms, x, y, lo, value, hi))
+
+
+class MultivariateSquareTests(unittest.TestCase):
+    def test_cycle_with_zero_direction(self):
+        expr = '2*x*x+2*y*y+2*z*z-2*x*y-2*y*z-2*z*x'
+        for op, compare in OPS.items():
+            g = parse(f'fn main(x:int,y:int,z:int){{let a={expr}; if a{op}0 {{1}} else {{0}}}}')
+            self.assertEqual(comparisons(g), int(op not in ('>=', '<')))
+            fn = compile_fn(g, 'auto')
+            for x, y, z in product((-2**220, -1, 0, 1, 2**220), repeat=3):
+                total = (x-y)**2 + (y-z)**2 + (z-x)**2
+                self.assertEqual(fn((x,y,z)), int(compare(total, 0)))
+
+    def test_shifted_and_signed_bounds(self):
+        cases = [('x*x+y*y+z*z-2*x*y+2*x-2*y+2', '>'),
+                 ('2*x*x+2*y*y+z*z+2*x*y-2*x+1', '>'),
+                 ('0-2*x*x-2*y*y-z*z-2*x*y+2*x-1', '<'),
+                 ('x*x+2*x*y+y*y+z*z+2*z+1', '>='),
+                 ('x*x+y*y+z*z+2*x*y+2*y*z+2*z*x', '>=')]
+        for expr, op in cases:
+            with self.subTest(expr=expr):
+                g = parse(f'fn main(x:int,y:int,z:int){{let a={expr}; if a{op}0 {{1}} else {{0}}}}')
+                self.assertEqual(comparisons(g), 0)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for args in product((-2**160, -1, 0, 1, 2**160), repeat=3):
+                    self.assertEqual(fast(args), 1)
+                    self.assertEqual(ref(args), 1)
+
+    def test_unbounded_directions(self):
+        for expr in ('x*x+y*y+z*z-2*x*y-2*y*z-2*z*x',
+                     'x*x+y*y+z*z-2*x*y+x', 'x*y+z*z',
+                     'x*x+2*x*y+y*y+2*y*z+z*z', 'x*x+2*x*y+y*y-z*z*z'):
+            with self.subTest(expr=expr):
+                g = parse('fn main(x:int,y:int,z:int){let a='+expr+'; if a>=0 {1} else {0}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                values = set()
+                for args in product(range(-2, 3), repeat=3):
+                    self.assertEqual(fast(args), ref(args))
+                    values.add(fast(args))
+                self.assertEqual(values, {0, 1})
+
+    def test_variable_budget_and_large_coefficients(self):
+        from conditions import _difference_range
+        for n in (4, 8, 9):
+            left = {(i, i): 1 for i in range(n-1)}
+            right = {(0, 1): 2, (n-1, n-1): -1}
+            domain = _difference_range((left, 0), (right, 0))
+            self.assertEqual(domain, UNKNOWN if n > 8 else (0, float('inf'), frozenset()))
+        k = 2**200
+        terms = {(0,0): k, (1,1): k, (2,2): 1, (0,1): 2*k+1}
+        self.assertEqual(_difference_range((terms, 0), ({}, 0)), UNKNOWN)

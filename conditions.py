@@ -2,6 +2,7 @@
 import operator
 import re
 from fractions import Fraction
+from math import ceil, floor
 
 from identities import Expansion, TooLarge
 
@@ -336,6 +337,54 @@ def _integer_extremum(quadratic, linear):
     return min(first, second) if quadratic > 0 else max(first, second)
 
 
+def _multivariate_range(left, right, constant):
+    """Complete squares exactly in a quadratic with up to eight variables."""
+    terms = {k: left.get(k, 0) - right.get(k, 0) for k in left.keys() | right.keys()}
+    terms = {k: v for k, v in terms.items() if v}
+    if any(len(k) > 2 for k in terms):
+        return UNKNOWN
+    variables = sorted({v for k in terms for v in k})
+    n = len(variables)
+    if n > 8:
+        return UNKNOWN
+
+    # Upper triangle of the symmetric form on (x0, ..., xn-1, 1).
+    # Cross and linear terms occur twice in the full matrix.
+    index = {v: i for i, v in enumerate(variables)}
+    matrix = [[Fraction(0)] * (n+1) for _ in range(n+1)]
+    matrix[n][n] = Fraction(constant)
+    for key, coefficient in terms.items():
+        i = index[key[0]]
+        j = index[key[1]] if len(key) == 2 else n
+        matrix[i][j] = Fraction(coefficient, 1 if i == j else 2)
+
+    sign = 0
+    for i in range(n):
+        row = matrix[i]
+        pivot = row[i]
+        if not pivot:
+            # A surviving linear or cross term makes this direction unbounded.
+            if any(row[i+1:]):
+                return UNKNOWN
+            continue
+        if sign * pivot < 0:
+            return UNKNOWN
+        sign = 1 if pivot > 0 else -1
+        # Remove pivot * (xi + sum(row[j]*xj)/pivot)^2.
+        for j in range(i+1, n+1):
+            if row[j]:
+                ratio = row[j] / pivot
+                for k in range(j, n+1):
+                    matrix[j][k] -= ratio * row[k]
+
+    bound = matrix[n][n]
+    if sign > 0:
+        return ceil(bound), UNKNOWN[1], frozenset()
+    if sign < 0:
+        return UNKNOWN[0], floor(bound), frozenset()
+    return constant, constant, frozenset()
+
+
 def _coupled_range(left, right, constant, pair):
     """Bound a bivariate quadratic by completing the square in both orders."""
     x, y = pair
@@ -347,7 +396,7 @@ def _coupled_range(left, right, constant, pair):
     supported = {(x,), (y,), (x, x), pair, (y, y)}
     for key in (left.keys() | right.keys()) - supported:
         if left.get(key, 0) != right.get(key, 0):
-            return UNKNOWN
+            return _multivariate_range(left, right, constant)
 
     # For P = ax² + bxy + cy² + dx + ey + f,
     # 4aP = (2ax + by + d)² + (4ac-b²)y² + (4ae-2bd)y + 4af-d².

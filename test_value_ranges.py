@@ -119,7 +119,7 @@ class AffineComparisonTests(unittest.TestCase):
                         self.assertEqual(fn(args), int(compare(a, b)))
 
     def test_unproven_relations_stay_dynamic(self):
-        for other in ('3*x+5', '2*y+5', 'x*y+5', 'x*x+5', '2*(x-y)+5'):
+        for other in ('3*x+5', '2*y+5', 'x*y+5', 'x*x+4', '2*(x-y)+5'):
             with self.subTest(other=other):
                 g = parse('fn main(x:int,y:int){let a=2*x+3; let b='+other+
                           '; if a<b {1} else {0}}')
@@ -220,3 +220,54 @@ class SquareSignTests(unittest.TestCase):
                 fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
                 for args in product((-2**240, -1, 0, 1, 2**240), repeat=2):
                     self.assertEqual(fast(args), ref(args))
+
+
+class VertexTests(unittest.TestCase):
+    def test_integer_vertex_and_zero_boundary(self):
+        for c in (9, 10):
+            for op, compare in OPS.items():
+                with self.subTest(c=c, op=op):
+                    g = parse(f'fn main(x:int){{let a=x*x-6*x+{c}; '
+                              f'if a{op}0 {{1}} else {{0}}}}')
+                    dynamic = c == 9 and op in ('>', '<=', '==', '!=')
+                    self.assertEqual(comparisons(g), int(dynamic))
+                    fn = compile_fn(g, 'auto')
+                    for x in (-2**300, 2, 3, 4, 2**300):
+                        self.assertEqual(fn(x), int(compare((x-3)**2+c-9, 0)))
+
+    def test_between_integers_and_separable_variables(self):
+        cases = [('2*x+3', 'x*x+5', '<'),
+                 ('4*x*x-4*x+1', '0', '>'),
+                 ('0-4*x*x-4*x-1', '0', '<'),
+                 ('3*x*x+5*x+2', '0', '>='),
+                 ('2*x*x+3*y*y+5', '4*x+5*y', '>'),
+                 ('x*x-6*x+10+y*y*y*y', '0', '>')]
+        for a, b, op in cases:
+            with self.subTest(a=a):
+                g = parse(f'fn main(x:int,y:int){{let a={a}; let b={b}; '
+                          f'if a{op}b {{1}} else {{0}}}}')
+                self.assertEqual(comparisons(g), 0)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for args in product((-2**180, -2, -1, 0, 1, 2, 3, 2**180), repeat=2):
+                    self.assertEqual(fast(args), 1)
+                    self.assertEqual(fast(args), ref(args))
+
+    def test_indefinite_or_unmatched_terms(self):
+        for expr in ('x*x-6*x+10+y', 'x*x-6*x+10-y*y',
+                     'x*x-6*x+10+x*y', 'x*x-6*x+8', '3*x*x+5*x+2'):
+            with self.subTest(expr=expr):
+                g = parse('fn main(x:int,y:int){let a='+expr+'; if a>0 {1} else {0}}')
+                self.assertEqual(comparisons(g), 1)
+                fast, ref = (compile_fn(g, mode) for mode in ('auto', 'staged'))
+                for args in product((-10, -1, 0, 1, 2, 3, 4), repeat=2):
+                    self.assertEqual(fast(args), ref(args))
+
+    def test_extrema_without_rounding(self):
+        from conditions import _integer_extremum
+        for a in (-11, -2, -1, 1, 2, 11):
+            for b in range(-25, 26):
+                values = [a*x*x + b*x for x in range(-30, 31)]
+                self.assertEqual(_integer_extremum(a, b),
+                                 min(values) if a > 0 else max(values))
+        k = 2**200 + 7
+        self.assertEqual(_integer_extremum(1, -2*k-1), -k*(k+1))

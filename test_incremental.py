@@ -1314,3 +1314,27 @@ class SquareSignEditTests(unittest.TestCase):
             fn = compile_fn(parse_ir(changed), 'auto')
             for n in (-2**300, -1, 0, 1, 2**300):
                 self.assertEqual(fn(n), n+n*n if n else 300)
+
+
+class VertexEditTests(unittest.TestCase):
+    def test_vertex_becomes_reachable(self):
+        from axiom import compile_fn
+        src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
+               'fn f(n:int){pick(6*n,n*n+10)}\nfn main(n:int){f(n)}')
+        for local in (False, True):
+            s = Session()
+            first = s.compile(src)
+            edited = src.replace('200', '300')
+            pos = src.index('200')
+            with patch('incremental.emit', side_effect=AssertionError):
+                result = s.edit(pos, pos+3, '300') if local else s.compile(edited)
+            self.assertEqual(result.rebuilt, ('pick', 'f'))
+            self.assertEqual(result.reused, ('main',))
+            self.assertEqual(first.code, cold(edited))
+            changed = edited.replace('+10', '+9')
+            result = s.compile(changed)
+            self.assertIn('main', result.rebuilt)
+            self.assertEqual(result.code, cold(changed))
+            fn = compile_fn(parse_ir(changed), 'auto')
+            for n in (-2**180, 2, 3, 4, 2**180):
+                self.assertEqual(fn(n), 300 if n == 3 else n*n+9)

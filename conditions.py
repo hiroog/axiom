@@ -326,23 +326,45 @@ def _arithmetic(op, left, right, *, square=False):
     return lo, hi, frozenset()
 
 
+def _integer_extremum(quadratic, linear):
+    """Extremum of a*t*t + b*t on integers, for nonzero a."""
+    # Completing the square puts the vertex at -b/(2*a). Check both
+    # adjacent integers with exact arithmetic, including for negative a.
+    k = -linear // (2 * quadratic)
+    first = k * (quadratic * k + linear)
+    second = (k + 1) * (quadratic * (k + 1) + linear)
+    return min(first, second) if quadratic > 0 else max(first, second)
+
+
 def _difference_range(left, right):
     """Bound left - right after cancellation of shared monomials."""
     a, x = left
     b, y = right
-    lo = hi = x - y
+    bound = x - y
+    positive = negative = False
     for key in a.keys() | b.keys():
         coefficient = a.get(key, 0) - b.get(key, 0)
         if not coefficient:
+            continue
+        if len(key) == 1:
+            square = key * 2
+            quadratic = a.get(square, 0) - b.get(square, 0)
+            if not quadratic:
+                return UNKNOWN
+            # The matching square sets the direction below. Here we only
+            # adjust the bound from zero to the extremum of the pair.
+            bound += _integer_extremum(quadratic, coefficient)
             continue
         # Monomial IDs are sorted. Each factor must occur an even number
         # of times, so x*x*y*y qualifies but x*x*x*y does not.
         if key[::2] != key[1::2]:
             return UNKNOWN
-        if coefficient > 0:
-            hi = UNKNOWN[1]
-        else:
-            lo = UNKNOWN[0]
+        positive |= coefficient > 0
+        negative |= coefficient < 0
+        if positive and negative:
+            return UNKNOWN
+    lo = UNKNOWN[0] if negative else bound
+    hi = UNKNOWN[1] if positive else bound
     return lo, hi, frozenset()
 
 

@@ -12,7 +12,7 @@ from src.polynomial import Expression, MAP, X, combine, parse_map
 
 BRACE = re.compile(CHAR + r'|[{}]')
 RESIDUE = re.compile(r'\.\s*filter\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\1\s*%'
-                     r'\s*([0-9]+)\s*==\s*([0-9]+)\s*\)\s*', re.ASCII)
+                     r'\s*([0-9]+)\s*(==|!=)\s*([0-9]+)\s*\)\s*', re.ASCII)
 CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
 CLASSIFY = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*\)\s*', re.ASCII)
 HIST = re.compile(r'\.\s*histogram\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
@@ -187,8 +187,9 @@ class Graph:
                     args.append('optimized: ' + simplified)
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
-            if node.kind == 'residue':
-                args.append(f'x % {node.count} == {node.integer}')
+            if node.kind in ('residue', 'exclude'):
+                op = '!=' if node.kind == 'exclude' else '=='
+                args.append(f'x % {node.count} {op} {node.integer}')
             if node.stage and node.stage.polynomial:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
@@ -571,12 +572,13 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
             if scalar and (match := RESIDUE.match(source, pos)):
-                if nodes[current].kind not in ('range', 'clip', 'residue'):
+                if nodes[current].kind not in ('range', 'clip', 'residue', 'exclude'):
                     raise ValueError('range remainder filters must precede map()')
-                modulus, remainder = literal(match[2]), literal(match[3])
+                modulus, remainder = literal(match[2]), literal(match[4])
                 if not 0 <= remainder < modulus:
                     raise ValueError('expected 0 <= remainder < modulus')
-                current = append(Value('residue', '[int]', (current,),
+                kind = 'exclude' if match[3] == '!=' else 'residue'
+                current = append(Value(kind, '[int]', (current,),
                                        count=modulus, integer=remainder))
                 pos = match.end()
                 continue
@@ -639,8 +641,8 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 else:
                     raise ValueError(f'unknown or malformed operation at character {pos+1}')
                 if scalar and stage.kind != 'map':
-                    if (stage.kind != 'filter' or stage.op not in ('<', '<=', '>', '>=', '==')
-                            or nodes[current].kind not in ('range', 'clip', 'residue')):
+                    if (stage.kind != 'filter' or stage.op not in COMPARISONS
+                            or nodes[current].kind not in ('range', 'clip', 'residue', 'exclude')):
                         raise ValueError('range expects a bound or remainder filter before map()')
                 stage_number += 1
                 try:

@@ -221,7 +221,7 @@ def discover(graph, sample_fn, rules=(), *, history=()):
     if not graph.scalar:
         raise ValueError('discovery requires an i32 range function')
     live = graph.live()
-    if any(graph.values[i].kind in ('clip', 'residue') for i in live):
+    if any(graph.values[i].kind in ('clip', 'residue', 'exclude') for i in live):
         return Discovery((), 'filtered ranges use the closed-form range backend')
     try:
         if len(graph.values) > 256:

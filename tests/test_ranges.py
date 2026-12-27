@@ -18,6 +18,54 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_exclude_threes_no_loop(self):
+        graph = parse((ROOT/'examples/exclude_threes.ax').read_text())
+        for mode in ('auto', 'discover'):
+            fast = compile_fn(graph, mode)
+            for n in (-2**31, -1, 0, 1, 2, 3, 4, 10**9, 2**31-1):
+                end = max(0, n)
+                m = end//3
+                self.assertEqual(fast(n), (end*(end+1) - 3*m*(m+1))//2)
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.Mod, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_overlapping_exclusions(self):
+        graph = plan('range(-40,n).filter(x=>x%2!=0).filter(x=>x%3!=0)'
+                     '.filter(x=>x%2!=0).map(x=>x*x+1).sum()')
+        self.assertIn('6*k', explain_range(graph)[0])
+        for mode in ('auto', 'staged', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in range(-42, 43):
+                self.assertEqual(fn(n), sum(x*x+1 for x in range(-40,n) if x%2 and x%3))
+
+    def test_shared_exclusions(self):
+        graph = plan('let xs=range(-20,n).filter(x=>x%4!=1); '
+                     'let ys=xs.filter(x=>x>=-12).filter(x=>x%6==3).filter(x=>x!=-9); '
+                     'let a=xs.sum(); let b=ys.map(x=>x*x).sum(); '
+                     'let c=ys.map(x=>x+2).sum(); a+b-c')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in range(-22, 46):
+                xs = [x for x in range(-20,n) if x%4 != 1]
+                ys = [x for x in xs if x >= -12 and x%6 == 3 and x != -9]
+                self.assertEqual(fn(n), sum(xs)+sum(x*x-x-2 for x in ys))
+
+    def test_exclude_literal_and_contradiction(self):
+        for condition in ('x%3==1', 'x==1'):
+            g = plan(f'range(0,n).filter(x=>{condition}).filter(x=>{condition.replace("==", "!=")}).sum()')
+            self.assertEqual(compile_fn(g, 'auto')(10**9), 0)
+        g = plan('range(-3,n).filter(x=>x!=0).filter(x=>x!=-1).map(x=>x+1).sum()')
+        for n in range(-5, 5):
+            self.assertEqual(compile_fn(g, 'auto')(n), sum(x+1 for x in range(-3,n) if x not in (0,-1)))
+
+    def test_exclusion_budget(self):
+        stages = ''.join(f'.filter(x=>x%{m}!=0)' for m in (2,3,5,7,11,13,17))
+        graph = plan('range(1,n)'+stages+'.sum()')
+        with self.assertRaisesRegex(ValueError, '64 series'):
+            compile_fn(graph, 'auto')
+        self.assertEqual(compile_fn(graph, 'staged')(20), 20)
+
     def test_multiples_of_six(self):
         graph = parse((ROOT/'examples/multiples_of_six.ax').read_text())
         self.assertIn('6*k', explain_range(graph)[0])
@@ -145,7 +193,7 @@ class RangeTests(unittest.TestCase):
 
     def test_invalid_residue_filters(self):
         for predicate in ('x%0==0', 'x%2==2', 'x%2==-1', 'x%-1==0', 'x%2147483648==0',
-                          'y%2==0', 'x%n==0', 'x%2!=0', 'x%2==n'):
+                          'y%2==0', 'x%n==0', 'x%2!=2', 'x%2==n'):
             with self.assertRaises(ValueError, msg=predicate):
                 plan('range(0,n).filter(x=>'+predicate+').sum()')
         with self.assertRaises(ValueError):
@@ -203,7 +251,7 @@ class RangeTests(unittest.TestCase):
 
     def test_reject_invalid_ranges(self):
         for expr in ['range(0,missing).sum()', 'range(0,n,2).sum()', 'range(1,2)',
-                     'range(0,n).filter(x=>x!=0).sum()', 'range(0,n).sort().take(1)',
+                     'range(0,n).filter(x=>x!=n).sum()', 'range(0,n).sort().take(1)',
                      'range(0,n).filter(x=>x>2147483648).sum()',
                      'range(0,n).map(x=>x*x).filter(x=>x>0).sum()',
                      'range(0,2147483648).sum()', 'let xs=range(0,n);range(0,xs).sum()']:

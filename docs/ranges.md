@@ -10,6 +10,22 @@ python axiom.py build examples/range_shared.ax
 python axiom.py bench examples/triangular.ax
 ```
 
+## 除外条件のある合計
+
+v0.84 では `range` の後、最初の `map` または `sum` より前に `filter(x => x % m != r)` と `filter(x => x != c)` を書けます。m と r には `0 <= r < m` を満たす整数リテラル、c には負数も含め、いずれも符号付き32ビットに収まる整数を指定します。大小比較や余りの一致条件も組み合わせられます。
+
+```axiom
+fn squares(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 != 0).filter(x => x % 3 != 0).map(x => x*x).sum()
+}
+```
+
+この例では、1から n までの二乗和から、2の倍数と3の倍数の二乗和を引きます。6の倍数は2回引いたので、その二乗和を1回足し戻します。この方法を包除原理と呼びます。n が10なら残る値は1、5、7で、答えは75です。
+
+auto と discover は各条件の適用後に同じ等差数列の係数をまとめ、空の項と係数0の項を取り除きます。生成コードの肥大化を抑えるため、途中で1つの範囲が64項を超えるとコンパイルを止めます。必要な場合は `--mode staged` を指定してください。元の範囲を全件走査するので、まず小さい入力で試してください。
+
+[3の倍数を除く例](../examples/exclude_threes.ax) で n を10億にすると、合計は `333333333666666667` です。Windows、CPython 3.12.16 で `python axiom.py bench examples/exclude_threes.ax` を実行したところ、n が100万のとき、1回あたり staged は58,096.4 µs、auto は0.7379 µsでした。5回の計測の中央値で、コンパイルと入出力を含みません。[全4条件のCSV](../benchmarks/results/exclude_threes.csv)
+
 ## 複数の余り条件をまとめる
 
 v0.83 では `range` の後、最初の `map` または `sum` の前に複数の余り条件と大小比較を任意の順で書けます。各条件は元の整数 x に対して判定します。
@@ -38,7 +54,7 @@ v0.82 の Python 版では、`range` と最初の `map` の間で、変数と符
 | `x <= c` | `[lo, min(hi, c+1))` |
 | `x == c` | `[max(lo, c), min(hi, c+1))` |
 
-区間が空なら合計は0です。端点の計算には多倍長整数を使います。`!=` は区間が2つに分かれる場合があるため未対応です。
+区間が空なら合計は0です。端点の計算には多倍長整数を使います。`!=` は上記の除外条件として扱います。
 
 ```axiom
 fn squares_above_100(n: i32) -> int {

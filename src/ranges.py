@@ -93,6 +93,27 @@ class Progression:
         return tuple(f'({end} + {offset}) // {self.step}' for end in (lo, hi))
 
 
+MAX_SERIES = 64
+
+
+def _filter_series(terms, node):
+    """Intersect each signed series, subtracting the match for exclusions."""
+    clip = node.kind == 'clip'
+    exclude = node.stage.op == '!=' if clip else node.kind == 'exclude'
+    result = terms.copy() if exclude else {}
+    for seq, weight in terms.items():
+        if clip:
+            match = seq.clip('==' if exclude else node.stage.op, node.stage.value)
+        else:
+            match = seq.intersect(node.count, node.integer)
+        if not match.empty:
+            result[match] = result.get(match, 0) + (-weight if exclude else weight)
+    result = {seq: weight for seq, weight in result.items() if weight}
+    if len(result) > MAX_SERIES:
+        raise ValueError(f'range filter exceeds {MAX_SERIES} series; use staged mode')
+    return result
+
+
 def analyze(graph):
     return _analyze(graph)[:2]
 
@@ -105,16 +126,12 @@ def _analyze(graph):
         if i not in live:
             continue
         if node.kind == 'range':
-            progressions[i] = Progression(i)
+            progressions[i] = {Progression(i): 1}
             arrays[i] = (i, X)
-        elif node.kind in ('clip', 'residue'):
-            parent = progressions[node.inputs[0]]
-            if node.kind == 'clip':
-                seq = parent.clip(node.stage.op, node.stage.value)
-            else:
-                seq = parent.intersect(node.count, node.integer)
-            progressions[i] = seq
-            arrays[i] = (i, (seq.residue, seq.step))
+        elif node.kind in ('clip', 'residue', 'exclude'):
+            progressions[i] = _filter_series(progressions[node.inputs[0]], node)
+            # Keep maps in x until each progression supplies its own x = m*k+r.
+            arrays[i] = (i, X)
         elif node.kind == 'map':
             src, poly = arrays[node.inputs[0]]
             arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly))
@@ -139,16 +156,22 @@ def shifted_sum(q, bounds):
 
 
 def explain_range(graph):
-    arrays, totals, progressions = _analyze(graph)
+    _, totals, progressions = _analyze(graph)
     rows = []
     for i, (src, poly) in totals.items():
         source = graph.values[src]
-        if progressions[src].empty:
+        if not progressions[src]:
             rows.append(f'%{i}: 0 (empty intersection)')
             continue
-        if source.kind in ('clip', 'residue'):
-            rows.append(f'%{i}: sum({display(poly, "k")}) for x = '
-                        f'{display(arrays[src][1], "k")} in %{src} (closed-form)')
+        if source.kind != 'range':
+            parts = []
+            for seq, weight in progressions[src].items():
+                formula = display((seq.residue, seq.step), 'k')
+                domain = f'%{seq.base}'
+                if (seq.lo, seq.hi) != (MIN_BOUND, MAX_BOUND):
+                    domain += f' intersect [{seq.lo}, {seq.hi})'
+                parts.append(f'{weight:+d} * sum({display(poly, "x")}) for x = {formula} in {domain}')
+            rows.append(f'%{i}: ' + ' '.join(parts) + ' (closed-form)')
             continue
         if len(poly) <= 2:
             continue
@@ -198,9 +221,9 @@ def lower_range(graph, mode):
         if affine is not None:
             return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
-    arrays, totals, progressions = _analyze(graph)
-    summed_sources = {src for src, _ in totals.values() if not progressions[src].empty}
-    bases = {progressions[src].base for src in summed_sources}
+    _, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
+    summed_sources = {src for src, _ in totals.values() if progressions[src]}
+    bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
     cached = {}
 
@@ -210,8 +233,17 @@ def lower_range(graph, mode):
         if not closed or idx not in totals:
             return f'v{idx}'
         src, poly = totals[idx]
-        if progressions[src].empty:
+        parts = []
+        for j, (seq, weight) in enumerate(progressions[src].items()):
+            label = f'{src}_{j}' if j else str(src)
+            mapped = poly if seq.step == 1 and not seq.residue else compose(poly, (seq.residue, seq.step))
+            value = series(label, mapped, graph.values[src])
+            parts.append(value if weight == 1 else f'({weight} * {value})')
+        if not parts:
             return '0'
+        return parts[0] if len(parts) == 1 else '(' + ' + '.join(parts) + ')'
+
+    def series(src, poly, source):
         if (src, poly) in cached:
             return cached[src, poly]
         if len(poly) <= 2:
@@ -228,15 +260,16 @@ def lower_range(graph, mode):
                 return f's{src}' if a == 1 else f'({a} * s{src})'
             return f'({a} * s{src} + {b} * n{src})'
         q, d = antidifference(poly)
-        if graph.values[src].kind in ('clip', 'residue'):
+        if source.kind != 'range':
             # Clipped or rounded bounds are not polynomials in the input.
             expr = f'({horner(q, f"hi{src}")} - {horner(q, f"lo{src}")})'
         else:
-            numerator = shifted_sum(q, graph.values[src].bounds)
+            numerator = shifted_sum(q, source.bounds)
             expr = horner(numerator, 'data')
-        lines.append(f'    v{idx} = {expr} // {d} if n{src} else 0')
-        cached[src, poly] = f'v{idx}'
-        return f'v{idx}'
+        name = f'poly{len(cached)}'
+        lines.append(f'    {name} = {expr} // {d} if n{src} else 0')
+        cached[src, poly] = name
+        return name
 
     for i, node in enumerate(graph.values):
         if i < graph.arity or i not in live:
@@ -246,17 +279,15 @@ def lower_range(graph, mode):
         elif node.kind == 'range' and (not closed or i in bases):
             lo, hi = (b.render('data') for b in node.bounds)
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif node.kind in ('clip', 'residue') and closed and i in summed_sources:
-            lo, hi = progressions[i].bounds()
-            lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
         elif node.kind == 'sum' and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
             steps = []
             while graph.values[cursor].kind != 'range':
                 step = graph.values[cursor]
-                if step.kind == 'residue':
-                    steps.append(f'        if x % {step.count} != {step.integer}: continue')
+                if step.kind in ('residue', 'exclude'):
+                    skip = '==' if step.kind == 'exclude' else '!='
+                    steps.append(f'        if x % {step.count} {skip} {step.integer}: continue')
                 elif step.kind == 'clip':
                     steps.append(f'        if not (x {step.stage.op} {step.stage.value}): continue')
                 else:
@@ -270,8 +301,13 @@ def lower_range(graph, mode):
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')
-        if closed and i in summed_sources:
-            lines.append(f'    n{i} = max(0, hi{i} - lo{i})')
+        if i in summed_sources:
+            for j, seq in enumerate(progressions[i]):
+                label = f'{i}_{j}' if j else str(i)
+                if node.kind != 'range':
+                    lo, hi = seq.bounds()
+                    lines.extend([f'    lo{label} = {lo}', f'    hi{label} = {hi}'])
+                lines.append(f'    n{label} = max(0, hi{label} - lo{label})')
     lines.append(f'    return {term(graph.result)}')
     return '\n'.join(lines)
 

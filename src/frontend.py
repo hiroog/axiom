@@ -571,8 +571,11 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
             if scalar and (match := RESIDUE.match(source, pos)):
-                if nodes[current].kind != 'range':
-                    raise ValueError('a remainder filter must directly follow range()')
+                base = current
+                while nodes[base].kind == 'clip':
+                    base = nodes[base].inputs[0]
+                if nodes[base].kind != 'range':
+                    raise ValueError('range accepts one remainder filter before map()')
                 modulus, remainder = literal(match[2]), literal(match[3])
                 if not 0 <= remainder < modulus:
                     raise ValueError('expected 0 <= remainder < modulus')
@@ -639,13 +642,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 else:
                     raise ValueError(f'unknown or malformed operation at character {pos+1}')
                 if scalar and stage.kind != 'map':
-                    raise ValueError('range sums support a remainder filter followed by arithmetic maps')
+                    if (stage.kind != 'filter' or stage.op not in ('<', '<=', '>', '>=', '==')
+                            or nodes[current].kind not in ('range', 'clip', 'residue')):
+                        raise ValueError('range expects a bound or remainder filter before map()')
                 stage_number += 1
                 try:
                     element, _ = stage.infer(dtype[1:-1])
                 except ValueError as error:
                     raise ValueError(f'stage {stage_number}: {error}') from error
-                current = append(Value(stage.kind, f'[{element}]', (current,), stage))
+                kind = 'clip' if scalar and stage.kind == 'filter' else stage.kind
+                current = append(Value(kind, f'[{element}]', (current,), stage))
             pos = match.end()
         return current, pos
 

@@ -1,4 +1,4 @@
-# Axiom 0.81 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.82 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,24 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 比較で範囲を絞り込む（Python版）
+
+v0.82 では、次の式を101から n までの等差数列の和に変換します。n が100以下なら結果は0です。
+
+```axiom
+fn above_100(n: i32) -> int {
+    range(1, n + 1).filter(x => x > 100).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/above_100.ax
+python axiom.py check examples/above_100.ax --ir
+python axiom.py bench examples/above_100.ax
+```
+
+[比較条件の組み合わせと実測結果](docs/ranges.md#比較で上下限を絞り込む)
 
 ## 余りで絞り込んだ整数の合計（Python版）
 

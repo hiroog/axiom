@@ -1,4 +1,5 @@
 import ast
+import operator
 from pathlib import Path
 import random
 import subprocess
@@ -16,6 +17,48 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_above_100_no_loop(self):
+        graph = parse((ROOT/'examples/above_100.ax').read_text())
+        for mode in ('auto', 'discover'):
+            fast = compile_fn(graph, mode)
+            for n in (-2**31, 0, 99, 100, 101, 102, 10**9, 2**31-1):
+                self.assertEqual(fast(n), n*(n+1)//2 - 5050 if n > 100 else 0)
+            code = ast.parse(emit(graph, mode, 1024))
+            main = next(t for t in code.body if isinstance(t, ast.FunctionDef) and t.name == 'main')
+            self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                                 for t in ast.walk(main)))
+
+    def test_bounds_before_and_after_residue(self):
+        predicates = {'<': operator.lt, '<=': operator.le, '>': operator.gt,
+                      '>=': operator.ge, '==': operator.eq}
+        residue = '.filter(t=>t%3==1)'
+        for op, compare in predicates.items():
+            for limit in (-5, -3, 0, 1, 4):
+                clip = f'.filter(x=>x{op}{limit})'
+                for stages in (clip, clip+residue, residue+clip):
+                    graph = plan('range(n-7,n+3)'+stages+'.map(x=>x*x+1).sum()')
+                    fast, slow = (compile_fn(graph, m) for m in ('auto', 'staged'))
+                    for n in range(-10, 13):
+                        expected = sum(x*x+1 for x in range(n-7, n+3)
+                                       if compare(x, limit) and (stages == clip or x%3 == 1))
+                        self.assertEqual(fast(n), expected, (n, stages))
+                        self.assertEqual(slow(n), expected, (n, stages))
+
+    def test_shared_and_disjoint_bounds(self):
+        graph = plan('let xs=range(0,n); let ys=xs.filter(x=>x>0); '
+                     'let a=ys.filter(x=>x<=5).sum(); let b=ys.filter(x=>x<0).sum(); '
+                     'let c=xs.filter(x=>x>=5).sum(); a+b+c')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in range(-2, 12):
+                self.assertEqual(fn(n), sum(range(n)) + (5 if n > 5 else 0))
+
+    def test_bounds_at_i32_edges(self):
+        for op, n, expected in [('>', 2**31-1, 2**31), ('<', -2**31, -2**31-1)]:
+            graph = plan(f'range(n-1,n+2).filter(x=>x{op}{n}).sum()')
+            for mode in ('auto', 'staged'):
+                self.assertEqual(compile_fn(graph, mode)(n), expected)
+
     def test_even_sum_no_loop(self):
         graph = parse((ROOT/'examples/even_sum.ax').read_text())
         for mode in ('auto', 'discover'):
@@ -110,7 +153,10 @@ class RangeTests(unittest.TestCase):
 
     def test_reject_invalid_ranges(self):
         for expr in ['range(0,missing).sum()', 'range(0,n,2).sum()', 'range(1,2)',
-                     'range(0,n).filter(x=>x>0).sum()', 'range(0,n).sort().take(1)',
+                     'range(0,n).filter(x=>x!=0).sum()', 'range(0,n).sort().take(1)',
+                     'range(0,n).filter(x=>x>2147483648).sum()',
+                     'range(0,n).map(x=>x*x).filter(x=>x>0).sum()',
+                     'range(0,n).filter(x=>x%2==0).filter(x=>x>0).filter(x=>x%3==1).sum()',
                      'range(0,2147483648).sum()', 'let xs=range(0,n);range(0,xs).sum()']:
             with self.assertRaises(ValueError, msg=expr):
                 plan(expr)

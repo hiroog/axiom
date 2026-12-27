@@ -1390,3 +1390,18 @@ class MultivariateSquareEditTests(unittest.TestCase):
             for x in (-2**200, -1, 0, 1, 2**200):
                 self.assertEqual(fn((x, x, x)), 300)
                 self.assertEqual(fn((x, x+1, x)), 2*x*x+(x+1)**2)
+
+
+class CallerEqualityEditTests(unittest.TestCase):
+    def test_change_guard_after_helper_edit(self):
+        from axiom import compile_fn
+        src = ('fn score(a:int,b:int){if a==b {a+b} else {a*b}}\n'
+               'fn main(x:int,y:int){let t=score(x,y); if x==y {t} else {0}}')
+        s = Session()
+        first = s.compile(src)
+        pos = src.index('a*b')
+        updated = src.replace('a*b', 'a-b')
+        self.assertEqual(s.edit(pos, pos+3, 'a-b').code, first.code)
+        changed = updated.replace('x==y', 'x!=y')
+        self.assertEqual(s.compile(changed).code, cold(changed))
+        self.assertEqual(compile_fn(parse_ir(changed), 'auto')((7, 4)), 3)

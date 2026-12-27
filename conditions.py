@@ -628,7 +628,29 @@ def _equal_branch(t, inputs, groups, forms, slot):
     return result
 
 
-def _zero_test(node, tree, ranges, forms):
+def _select_equal_result(expr, inputs, groups, values):
+    """Follow an inlined result only while the caller proves its tests."""
+    # Use original IR, never a copy specialized for a different use site.
+    for _ in range(8):
+        if expr[0] != 'ref':
+            break
+        producer = values[inputs[expr[1]]]
+        if producer.kind != 'if':
+            break
+        branch = producer.condition
+        while branch[0] == 'if':
+            _, i, op, rhs, yes, no = branch
+            if not isinstance(rhs, tuple):
+                return expr, inputs
+            a, b = producer.inputs[i], producer.inputs[rhs[1]]
+            if groups.get(a, a) != groups.get(b, b):
+                return expr, inputs
+            branch = yes if OPS[op](0, 0) else no
+        expr, inputs = branch, producer.inputs
+    return expr, inputs
+
+
+def _zero_test(node, tree, ranges, forms, values):
     if tree[0] != 'if':
         return None
     _, i, op, rhs, yes, no = tree
@@ -645,9 +667,14 @@ def _zero_test(node, tree, ranges, forms):
     else:
         return None
     proof = _square_forest(left, right)
-    if not proof:
+    if proof:
+        sign, tests, groups = proof
+    elif op in ('==', '!=') and isinstance(rhs, tuple):
+        a, b = node.inputs[i], node.inputs[rhs[1]]
+        # Only equality matters for these two operators.
+        sign, tests, groups = 1, [(a, b)], {b: a}
+    else:
         return None
-    sign, tests, groups = proof
     # The difference is either zero or has the proven strict sign.
     if OPS[op](0, 0) == OPS[op](sign, 0):
         return None
@@ -659,15 +686,20 @@ def _zero_test(node, tree, ranges, forms):
     def slot(v):
         return slots.setdefault(v, len(slots))
 
-    def remap(t):
+    def remap(t, inputs):
         if t[0] == 'ref':
-            return ('ref', slot(node.inputs[t[1]]))
+            return ('ref', slot(inputs[t[1]]))
         if t[0] == 'lit':
             return t
-        return (t[0], remap(t[1]), remap(t[2]))
+        return (t[0], remap(t[1], inputs), remap(t[2], inputs))
 
-    result = _equal_branch(yes, node.inputs, groups, forms, slot) or remap(yes)
-    fallback = remap(no)
+    selected, inputs = _select_equal_result(yes, node.inputs, groups, values)
+    result = _equal_branch(selected, inputs, groups, forms, slot)
+    if not proof and result is None and selected is yes:
+        return None
+    if result is None:
+        result = remap(selected, inputs)
+    fallback = remap(no, node.inputs)
     if result == fallback:
         return replace(node, inputs=tuple(slots), condition=result)
     for a, b in reversed(tests):
@@ -693,7 +725,7 @@ def _scalar_pass(graph, lower):
     for i, node in enumerate(graph.values):
         tree = analyze_scalar_node(i, node, ranges, forms)
         if tree is not None:
-            if lower and (new := _zero_test(node, tree, ranges, forms)):
+            if lower and (new := _zero_test(node, tree, ranges, forms, graph.values)):
                 replacements[i] = new
                 tree = new.condition
             trees[i] = tree

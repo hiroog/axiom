@@ -114,5 +114,28 @@ def benchmark_polynomial_branch(records=10000, repeats=7):
             print(bits, equal, records, round(median(times), 3), sep=',')
 
 
+def benchmark_caller_equality(records=10000, repeats=7):
+    """Measure Python auto with all equal inputs and with one mismatch."""
+    from axiom import compile_fn
+    g = parse('fn score(a:int,b:int){if a==b {a+b} else {a*b}} '
+              'fn main(x:int,y:int){let t=score(x,y); if x==y {t} else {0}}')
+    fn = compile_fn(g, 'auto')
+    print('bits,equal,records,median_ms')
+    for bits in (30, 256, 1024):
+        x = 2**bits - 7
+        for equal in (True, False):
+            args = (x, x+int(not equal))
+            expected = 2*x if equal else 0
+            times = []
+            for _ in range(repeats):
+                start = perf_counter()
+                for _ in range(records):
+                    result = fn(args)
+                times.append((perf_counter() - start) * 1000)
+                if result != expected:
+                    raise ValueError('incorrect branch result')
+            print(bits, equal, records, round(median(times), 3), sep=',')
+
+
 if __name__ == '__main__':
     benchmark()

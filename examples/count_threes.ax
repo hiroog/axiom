@@ -1,0 +1,6 @@
+fn count_threes(n: i32) -> int {
+    range(1, n + 1)
+        .filter(x => x % 3 == 0)
+        .filter(x => x % 5 != 0)
+        .count()
+}

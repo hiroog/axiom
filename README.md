@@ -1,4 +1,4 @@
-# Axiom 0.85 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.86 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,27 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 条件を満たす整数の件数（Python版）
+
+v0.86 では、`range` に対する `count()` で件数を直接求められます。次の例では3の倍数の件数から15の倍数の件数を引きます。
+
+```axiom
+fn count_threes(n: i32) -> int {
+    range(1, n + 1)
+        .filter(x => x % 3 == 0)
+        .filter(x => x % 5 != 0)
+        .count()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/count_threes.ax
+python axiom.py check examples/count_threes.ax --ir
+python axiom.py bench examples/count_threes.ax
+```
+
+結果は `266666667` です。[件数と合計の併用、制約、実測結果](docs/ranges.md#条件を満たす整数の件数)
 
 ## 刻み幅を指定した範囲の合計（Python版）
 

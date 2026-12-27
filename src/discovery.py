@@ -227,12 +227,12 @@ def discover(graph, sample_fn, rules=(), *, history=()):
     try:
         if len(graph.values) > 256:
             raise BudgetExceeded('more than 256 IR values')
-        arrays, _ = analyze(graph)
+        _, totals = analyze(graph)
         sums = {}
         for i in live:
             node = graph.values[i]
-            if node.kind == 'sum':
-                src, poly = arrays[node.inputs[0]]
+            if node.kind in ('sum', 'count'):
+                src, poly = totals[i]
                 bounds = graph.values[src].bounds
                 q, d = antidifference(poly)
                 sums[i] = (bounds, trim([Fraction(v, d) for v in shifted_sum(q, bounds)]))

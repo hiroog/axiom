@@ -1,4 +1,4 @@
-# 等差数列の和を直接求める
+# 等差数列の和と件数を直接求める
 
 [examples/triangular.ax](../examples/triangular.ax) は入力としてJSON整数を1個受け取る。従来の配列入力も引き続き使える。今回の範囲式は Python 版に限定し、符号付き32ビット整数を入力した後は多倍長整数で計算する。
 
@@ -9,6 +9,25 @@ python axiom.py check examples/range_shared.ax --ir
 python axiom.py build examples/range_shared.ax
 python axiom.py bench examples/triangular.ax
 ```
+
+## 条件を満たす整数の件数
+
+v0.86 の Python 版では `range(...).count()` が要素数を任意精度の整数で返します。空なら0です。例えば `range(-2147483648, n+1).count()` に `2147483647` を入力すると、結果は `4294967296` です。通常の配列や文字列に対する `count()` は未対応です。
+
+[3の倍数から5の倍数を除く例](../examples/count_threes.ax) では、n が15なら残るのは3、6、9、12の4個です。非負の n に対しては `n // 3 - n // 15` と同じ結果になります。逆順や刻み幅の指定、大小比較、複数の除外条件も合計と同じ規則で扱います。展開上限も同じく64項です。
+
+```axiom
+fn squares_plus_count(n: i32) -> int {
+    let xs = range(n, 0, -1).filter(x => x % 2 == 0).map(x => x*x)
+    let a = xs.count()
+    let b = xs.sum()
+    a + b
+}
+```
+
+n が6なら、3個の要素の和は56なので結果は59です。auto では同じ範囲の端点と件数を共有します。値を変えるだけの `map` は件数に影響しないため、件数しか使わない場合は変換式の計算も省きます。staged は各要素の処理を順番に行って件数を1ずつ増やします。
+
+Windows、CPython 3.12.16 で `python axiom.py bench examples/count_threes.ax` を実行しました。n が100万のとき、1回あたり staged は49,149.7 µs、auto は0.5233 µsでした。5回の計測の中央値で、コンパイルと入出力を含みません。[全4条件のCSV](../benchmarks/results/count_threes.csv)
 
 ## 正負の刻み幅
 
@@ -140,7 +159,7 @@ def main(data):
 ## 適用条件
 
 - 引数は i32 の1個。端点には整数定数、引数、引数の別名、またはその引数・別名に定数を足し引きした式を使える。定数は符号付き32ビットの範囲内。
-- range から始め、定数の加減算・乗算を行う map を任意の回数つなぎ、sum で合計する。let で同じ範囲を複数回参照できる。
+- range から始め、必要に応じて filter と多項式の map をつなぎ、sum で合計するか count で件数を求める。let で同じ範囲を複数回参照できる。
 - 範囲式では上記以外の filter、trace、実行時に決まる刻み幅、ネイティブ出力は未対応。途中の出力を省略してしまうような式は受け付けない。通常の配列の内容から連続性を推測する処理は行わない。
 - auto は式で直接計算する。staged は比較用に各要素を順に計算する。大きな入力で staged を指定すると実行に時間がかかる。
 

@@ -18,6 +18,61 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_count_threes_no_loop(self):
+        graph = parse((ROOT/'examples/count_threes.ax').read_text())
+        self.assertIn('15*k', explain_range(graph)[0])
+        for mode in ('auto', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in (-2**31, -1, 0, 2, 3, 14, 15, 16, 10**9, 2**31-1):
+                end = max(0, n)
+                self.assertEqual(fn(n), end//3 - end//15)
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.Mod, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_count_exact_and_empty(self):
+        graph = plan('range(-2147483648,n+1).count()')
+        for mode in ('auto', 'discover'):
+            fn = compile_fn(graph, mode)
+            self.assertEqual(fn(2**31-1), 2**32)
+            self.assertEqual(fn(-2**31), 1)
+        empty = plan('range(0,n).filter(x=>x%2==0).filter(x=>x%2!=0).count()')
+        self.assertEqual(compile_fn(empty, 'auto')(10**9), 0)
+
+    def test_count_with_overlaps_and_steps(self):
+        for step in (-6, -3, -1, 1, 2, 5):
+            stop = -30 if step < 0 else 30
+            graph = plan(f'range(n,{stop},{step}).filter(x=>x%2!=0).filter(x=>x%3!=0)'
+                         '.filter(x=>x!=-5).filter(x=>x<=20).count()')
+            fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+            for n in range(-35, 36):
+                expected = sum(1 for x in range(n,stop,step) if x%2 and x%3 and x != -5 and x <= 20)
+                self.assertEqual(fast(n), expected)
+                self.assertEqual(slow(n), expected)
+
+    def test_count_skips_unused_maps(self):
+        # The composed polynomial exceeds the sum optimizer's degree budget.
+        graph = plan('range(-3,n)' + '.map(x=>x*x)'*6 + '.count()')
+        self.assertEqual(compile_fn(graph, 'auto')(10**9), 10**9+3)
+        self.assertEqual(compile_fn(graph, 'staged')(5), 8)
+        self.assertNotIn('*', lower_range(graph, 'auto'))
+
+    def test_shared_count_and_sum(self):
+        graph = plan('let xs=range(n,-12,-3).filter(x=>x%5!=2).map(x=>x*x); '
+                     'let a=xs.count(); let b=xs.sum(); a+b')
+        for mode in ('auto', 'staged', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in range(-15, 36):
+                xs = [x*x for x in range(n,-12,-3) if x%5 != 2]
+                self.assertEqual(fn(n), len(xs)+sum(xs))
+
+    def test_count_validation(self):
+        for body in ('range(0,n).count(1)', 'range(0,n).count().sum()', 'n.count()'):
+            with self.assertRaises(ValueError):
+                plan(body)
+        with self.assertRaises(ValueError):
+            parse('fn f(xs:[i32]){xs.count()}')
+
     def test_stepped_examples_no_loop(self):
         for name, step in [('stepped_sum', 5), ('countdown', -1)]:
             graph = parse((ROOT/f'examples/{name}.ax').read_text())

@@ -122,6 +122,12 @@ def analyze(graph):
 def _analyze(graph):
     """Keep a polynomial per array and fold linear combinations per source."""
     live = graph.live()
+    # A pure map changes values but never the number of elements. Compose
+    # polynomials only along paths that actually feed a sum.
+    needed = {graph.values[i].inputs[0] for i in live if graph.values[i].kind == 'sum'}
+    for i in reversed(range(len(graph.values))):
+        if i in needed and graph.values[i].kind == 'map':
+            needed.add(graph.values[i].inputs[0])
     arrays, totals, progressions = {}, {}, {}
     for i, node in enumerate(graph.values):
         if i not in live:
@@ -135,9 +141,12 @@ def _analyze(graph):
             arrays[i] = (i, X)
         elif node.kind == 'map':
             src, poly = arrays[node.inputs[0]]
-            arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly))
+            arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly) if i in needed else None)
         elif node.kind == 'sum':
             totals[i] = arrays[node.inputs[0]]
+        elif node.kind == 'count':
+            src, _ = arrays[node.inputs[0]]
+            totals[i] = (src, (1,))
         elif node.kind in ('+', '-'):
             left, right = node.inputs
             if left in totals and right in totals:
@@ -171,8 +180,12 @@ def explain_range(graph):
                 domain = f'%{seq.base}'
                 if (seq.lo, seq.hi) != (MIN_BOUND, MAX_BOUND):
                     domain += f' intersect [{seq.lo}, {seq.hi})'
-                parts.append(f'{weight:+d} * sum({display(poly, "x")}) for x = {formula} in {domain}')
+                operation = 'count' if graph.values[i].kind == 'count' else f'sum({display(poly, "x")})'
+                parts.append(f'{weight:+d} * {operation} for x = {formula} in {domain}')
             rows.append(f'%{i}: ' + ' '.join(parts) + ' (closed-form)')
+            continue
+        if graph.values[i].kind == 'count':
+            rows.append(f'%{i}: count(%{src}) = max(0, stop - start) (closed-form)')
             continue
         if len(poly) <= 2:
             continue
@@ -212,7 +225,7 @@ def exact_affine(graph):
     return result if cost < ops else None
 
 
-def _emit_indices(lines, label, seq, base):
+def _emit_indices(lines, label, seq, base, need_end):
     """Intersect x = r + m*k with the stride anchored at the original start."""
     lo, hi = seq.bounds()
     lines.extend([f'    lo{label} = {lo}', f'    hi{label} = {hi}'])
@@ -235,7 +248,8 @@ def _emit_indices(lines, label, seq, base):
         count = f'0 if {delta} % {common} else {count}'
     lines.append(f'    n{label} = {count}')
     # Use the first excluded index on this progression for telescoping sums.
-    lines.append(f'    hi{label} = lo{label} + n{label} * {period}')
+    if need_end:
+        lines.append(f'    hi{label} = lo{label} + n{label} * {period}')
     return period
 
 
@@ -251,6 +265,7 @@ def lower_range(graph, mode):
     live = graph.live()
     _, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
     summed_sources = {src for src, _ in totals.values() if progressions[src]}
+    need_end = {src for src, poly in totals.values() if len(poly) > 1}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
     cached = {}
@@ -265,7 +280,9 @@ def lower_range(graph, mode):
         parts = []
         for j, (seq, weight) in enumerate(progressions[src].items()):
             label, period = indices[src, j]
-            mapped = poly if seq.step == 1 and not seq.residue else compose(poly, (seq.residue, seq.step))
+            mapped = poly
+            if len(poly) > 1 and (seq.step != 1 or seq.residue):
+                mapped = compose(poly, (seq.residue, seq.step))
             value = series(label, mapped, graph.values[src], period)
             parts.append(value if weight == 1 else f'({weight} * {value})')
         if not parts:
@@ -275,16 +292,15 @@ def lower_range(graph, mode):
     def series(src, poly, source, period):
         if (src, poly) in cached:
             return cached[src, poly]
-        if len(poly) <= 2:
+        if len(poly) == 1:
+            return f'n{src}' if poly[0] == 1 else f'({poly[0]} * n{src})'
+        if len(poly) == 2:
             # Preserve the compact arithmetic-series path for affine maps.
             key = (src, X)
             if key not in cached:
                 lines.append(f'    s{src} = n{src} * (lo{src} + hi{src} - {period}) // 2')
                 cached[key] = f's{src}'
-            a = poly[1] if len(poly) == 2 else 0
-            b = poly[0]
-            if not a:
-                return f'({b} * n{src})'
+            b, a = poly
             if not b:
                 return f's{src}' if a == 1 else f'({a} * s{src})'
             return f'({a} * s{src} + {b} * n{src})'
@@ -311,7 +327,7 @@ def lower_range(graph, mode):
                 # The descending interval (stop, start] becomes [stop+1, start+1).
                 lo, hi = f'({hi} + 1)', f'({lo} + 1)'
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif node.kind == 'sum' and not closed:
+        elif node.kind in ('sum', 'count') and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
             steps = []
@@ -328,7 +344,8 @@ def lower_range(graph, mode):
             stride = graph.values[cursor].stride
             lines.extend([f'    v{i} = 0', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
             lines.extend(reversed(steps))
-            lines.append(f'        v{i} += x')
+            increment = '1' if node.kind == 'count' else 'x'
+            lines.append(f'        v{i} += {increment}')
         elif node.kind == 'if':
             lines.append(f'    v{i} = {render(node, term, closed, tree=trees.get(i))}')
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
@@ -341,7 +358,7 @@ def lower_range(graph, mode):
                     indices[i, j] = str(i), 1
                 else:
                     label = f'{i}_{j}'
-                    period = _emit_indices(lines, label, seq, graph.values[seq.base])
+                    period = _emit_indices(lines, label, seq, graph.values[seq.base], i in need_end)
                     indices[i, j] = label, period
     lines.append(f'    return {term(graph.result)}')
     return '\n'.join(lines)

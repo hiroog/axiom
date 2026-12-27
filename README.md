@@ -1,4 +1,4 @@
-# Axiom 0.86 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.87 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,24 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 範囲の最小値と最大値（Python版）
+
+v0.87 では、`range` の候補から `min()` と `max()` を求められます。例えば、1から n までの7の倍数の最大値は次のように書けます。
+
+```axiom
+fn max_seven(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 7 == 0).max()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/max_seven.ax
+python axiom.py check examples/max_seven.ax --ir
+python axiom.py bench examples/max_seven.ax
+```
+
+結果は `999999994` です。n が7未満なら候補がないためエラーになります。[除外条件や二次式への対応と実測結果](docs/ranges.md#最小値と最大値)
 
 ## 条件を満たす整数の件数（Python版）
 

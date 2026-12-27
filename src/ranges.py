@@ -123,8 +123,9 @@ def _analyze(graph):
     """Keep a polynomial per array and fold linear combinations per source."""
     live = graph.live()
     # A pure map changes values but never the number of elements. Compose
-    # polynomials only along paths that actually feed a sum.
-    needed = {graph.values[i].inputs[0] for i in live if graph.values[i].kind == 'sum'}
+    # polynomials only along paths that depend on the element values.
+    needed = {graph.values[i].inputs[0] for i in live
+              if graph.values[i].kind in ('sum', 'min', 'max')}
     for i in reversed(range(len(graph.values))):
         if i in needed and graph.values[i].kind == 'map':
             needed.add(graph.values[i].inputs[0])
@@ -166,8 +167,14 @@ def shifted_sum(q, bounds):
 
 
 def explain_range(graph):
-    _, totals, progressions = _analyze(graph)
+    arrays, totals, progressions = _analyze(graph)
     rows = []
+    for i, (src, poly) in _extrema(graph, arrays).items():
+        terms = progressions[src]
+        method = 'binary search by count' if len(terms) > 1 else 'direct indexing'
+        if not terms:
+            method = 'empty range'
+        rows.append(f'%{i}: {graph.values[i].kind}({display(poly, "x")}) in %{src} ({method})')
     for i, (src, poly) in totals.items():
         source = graph.values[src]
         if not progressions[src]:
@@ -253,8 +260,77 @@ def _emit_indices(lines, label, seq, base, need_end):
     return period
 
 
+def _extrema(graph, arrays):
+    result = {}
+    live = graph.live()
+    for i, node in enumerate(graph.values):
+        if i in live and node.kind in ('min', 'max'):
+            src, poly = arrays[node.inputs[0]]
+            if len(poly) > 3:
+                raise ValueError('min/max above degree 2 require staged mode')
+            result[i] = src, poly
+    return result
+
+
+def _emit_extreme(lines, i, kind, src, poly, terms, indices):
+    """Select by zero-based rank in the filtered set, before applying the map."""
+    error = f"raise ValueError('{kind}() on empty range')"
+    if not terms:
+        lines.append(f'    {error}')
+        return
+    counts, prefixes = [], []
+    for j, (seq, weight) in enumerate(terms.items()):
+        label, period = indices[src, j]
+        first = f'(lo{label} * {seq.step} + {seq.residue})'
+        jump = seq.step * period
+        counts.append(f'({weight} * n{label})')
+        prefixes.append(f'({weight} * min(n{label}, max(0, (x - {first}) // {jump} + 1)))')
+    lines.append(f'    size{i} = ' + ' + '.join(counts))
+    lines.append(f'    if not size{i}: {error}')
+    if len(poly) == 1:
+        lines.append(f'    v{i} = {poly[0]}')
+        return
+
+    # A single progression has constant-time indexing. After exclusions the
+    # signed prefix counts still add up to a monotone count of actual elements.
+    if len(terms) > 1:
+        lines.extend([f'    def prefix{i}(x):',
+                      '        return ' + ' + '.join(prefixes),
+                      f'    def select{i}(rank):',
+                      f'        left, right = {MIN_BOUND}, {MAX_BOUND-1}',
+                      '        while left < right:',
+                      '            mid = (left + right) // 2',
+                      f'            if prefix{i}(mid) > rank:',
+                      '                right = mid',
+                      '            else:',
+                      '                left = mid + 1',
+                      '        return left'])
+
+    def at(rank, suffix):
+        x = f'select{i}({rank})' if len(terms) > 1 else f'({first} + ({rank}) * {jump})'
+        if len(poly) == 3:
+            name = f'point{i}_{suffix}'
+            lines.append(f'    {name} = {x}')
+            x = name
+        return horner(poly, x)
+
+    low, high = '0', f'size{i} - 1'
+    if len(poly) == 2:
+        answer = at(high if (kind == 'max') == (poly[1] > 0) else low, 'end')
+    else:
+        # For an interior extremum, check the neighbors of the vertex.
+        if (kind == 'min') == (poly[2] > 0):
+            vertex = -poly[1] // (2 * poly[2])
+            count = (f'prefix{i}({vertex})' if len(terms) > 1 else
+                     f'min(size{i}, max(0, ({vertex} - {first}) // {jump} + 1))')
+            lines.append(f'    split{i} = {count}')
+            low, high = f'max(0, split{i}-1)', f'min(size{i}-1, split{i})'
+        answer = f'{kind}({at(low, "left")}, {at(high, "right")})'
+    lines.append(f'    v{i} = {answer}')
+
+
 def lower_range(graph, mode):
-    closed = graph.strategy(mode) in ('closed-form', 'exact')
+    closed = graph.strategy(mode) in ('closed-form', 'exact', 'range-extrema')
     trees = {}
     if closed:
         graph, trees, _ = scalar_lowering(graph)
@@ -263,8 +339,10 @@ def lower_range(graph, mode):
         if affine is not None:
             return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
-    _, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
+    arrays, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
+    extrema = _extrema(graph, arrays) if closed else {}
     summed_sources = {src for src, _ in totals.values() if progressions[src]}
+    summed_sources.update(src for src, _ in extrema.values() if progressions[src])
     need_end = {src for src, poly in totals.values() if len(poly) > 1}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
@@ -327,7 +405,10 @@ def lower_range(graph, mode):
                 # The descending interval (stop, start] becomes [stop+1, start+1).
                 lo, hi = f'({hi} + 1)', f'({lo} + 1)'
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif node.kind in ('sum', 'count') and not closed:
+        elif i in extrema:
+            src, poly = extrema[i]
+            _emit_extreme(lines, i, node.kind, src, poly, progressions[src], indices)
+        elif node.kind in ('sum', 'count', 'min', 'max') and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
             steps = []
@@ -342,10 +423,16 @@ def lower_range(graph, mode):
                     steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
             stride = graph.values[cursor].stride
-            lines.extend([f'    v{i} = 0', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
+            extreme = node.kind in ('min', 'max')
+            initial = 'None' if extreme else '0'
+            lines.extend([f'    v{i} = {initial}', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
             lines.extend(reversed(steps))
-            increment = '1' if node.kind == 'count' else 'x'
-            lines.append(f'        v{i} += {increment}')
+            if extreme:
+                lines.append(f'        v{i} = x if v{i} is None else {node.kind}(v{i}, x)')
+                lines.append(f"    if v{i} is None: raise ValueError('{node.kind}() on empty range')")
+            else:
+                increment = '1' if node.kind == 'count' else 'x'
+                lines.append(f'        v{i} += {increment}')
         elif node.kind == 'if':
             lines.append(f'    v{i} = {render(node, term, closed, tree=trees.get(i))}')
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
@@ -372,7 +459,7 @@ def benchmark(graph, compile_fn):
     reference = compile_fn(graph, 'staged')
     bounds = [(node.bounds, node.stride) for i, node in enumerate(graph.values)
               if node.kind == 'range' and i in graph.live()]
-    print('input,staged_us,closed_form_us')
+    print('input,staged_us,' + ('extrema_us' if graph.strategy('auto') == 'range-extrema' else 'closed_form_us'))
     for n in (10, 1000, 100000, 1000000):
         # Avoid surprise billion-element loops for custom endpoints.
         work = 0
@@ -382,8 +469,20 @@ def benchmark(graph, compile_fn):
         if work > 2000000:
             print(f'{n},skipped,skipped')
             continue
-        if fast(n) != reference(n):
-            raise RuntimeError('range sum mismatch')
+        try:
+            result = fast(n)
+        except ValueError as error:
+            if str(error) not in ('min() on empty range', 'max() on empty range'):
+                raise
+            try:
+                reference(n)
+            except ValueError as other:
+                if str(error) == str(other):
+                    print(f'{n},empty,empty')
+                    continue
+            raise RuntimeError('range aggregation mismatch') from error
+        if result != reference(n):
+            raise RuntimeError('range aggregation mismatch')
         times = []
         for fn, loops in [(reference, max(1, 10000 // max(1, work))), (fast, 10000)]:
             elapsed = median(repeat(lambda: fn(n), number=loops, repeat=5))

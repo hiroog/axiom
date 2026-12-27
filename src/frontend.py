@@ -31,7 +31,7 @@ STAGE = re.compile(r"""
 """, re.VERBOSE | re.ASCII)
 TRACE = re.compile(r'\.\s*trace\s*\(\s*\)\s*', re.ASCII)
 END = re.compile(r'\.\s*sum\s*\(\s*\)\s*', re.ASCII)
-COUNT = re.compile(r'\.\s*count\s*\(\s*\)\s*', re.ASCII)
+RANGE_END = re.compile(r'\.\s*(count|min|max)\s*\(\s*\)\s*', re.ASCII)
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 ARITHMETIC = {'+', '-', '*'}
 
@@ -160,7 +160,11 @@ class Graph:
         if self.scalar:
             if mode not in ('auto', 'staged'):
                 raise ValueError('range aggregations support auto or staged')
-            return 'closed-form' if mode == 'auto' else 'staged'
+            if mode == 'staged':
+                return 'staged'
+            if any(v.kind in ('min', 'max') for v in self.values):
+                return 'range-extrema'
+            return 'closed-form'
         if mode not in ('auto', 'staged', 'fused'):
             raise ValueError('multiple operations require auto, staged or fused')
         if mode == 'staged':
@@ -623,8 +627,8 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 continue
             elif match := END.match(source, pos):
                 current = append(Value('sum', 'int', (current,)))
-            elif scalar and (match := COUNT.match(source, pos)):
-                current = append(Value('count', 'int', (current,)))
+            elif scalar and (match := RANGE_END.match(source, pos)):
+                current = append(Value(match[1], 'int', (current,)))
             elif match := TAKE.match(source, pos):
                 digits = match[1].lstrip('0') or '0'
                 if len(digits) > 10 or int(digits) >= 2**31:
@@ -803,7 +807,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         current = append(Value('collect', result, (current,)))
     if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
         if scalar:
-            raise ValueError('expected a final sum() or count()')
+            raise ValueError('expected a final sum(), count(), min() or max()')
         raise ValueError('expected a final sum() or sort().take(k)')
     declared = header.result
     if declared and declared != result:

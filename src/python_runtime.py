@@ -69,8 +69,9 @@ def process(fn, stream, profile=None, scalar=False, text=False, text_file=None, 
         try:
             data = json.loads(record, parse_int=decode_integer) if unbounded else json.loads(record)
             validate(data, scalar, text, unbounded, arity)
+            result = fn(data)
         except ValueError as error:
             raise ValueError(f'record {line}: {error}') from error
-        print(encode_result(fn(data)), flush=True)
+        print(encode_result(result), flush=True)
     if profile is not None:
         fn.save(profile)

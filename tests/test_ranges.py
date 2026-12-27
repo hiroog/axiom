@@ -18,6 +18,80 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_largest_multiple_no_loop(self):
+        graph = parse((ROOT/'examples/max_seven.ax').read_text())
+        for mode in ('auto', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in (7, 8, 13, 14, 10**9, 2**31-1):
+                self.assertEqual(fn(n), n - n%7)
+            for n in (-2**31, 0, 6):
+                with self.assertRaisesRegex(ValueError, 'empty range'):
+                    fn(n)
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_extrema_exclusions_and_vertex(self):
+        for step in (-6, -1, 3, 5):
+            stop = -27 if step < 0 else 27
+            for expr, transform in [('0-x', lambda x: -x), ('x*x-3*x', lambda x: x*x-3*x),
+                                    ('2-x*x', lambda x: 2-x*x), ('4', lambda x: 4)]:
+                for kind, reduce in [('min', min), ('max', max)]:
+                    g = plan(f'range(n,{stop},{step}).filter(x=>x%4!=1).filter(x=>x%3!=0)'
+                             f'.filter(x=>x!=-1).map(x=>{expr}).{kind}()')
+                    for mode in ('auto', 'staged'):
+                        fn = compile_fn(g, mode)
+                        for n in range(-30, 31):
+                            xs = [transform(x) for x in range(n,stop,step)
+                                  if x%4 != 1 and x%3 and x != -1]
+                            if xs:
+                                self.assertEqual(fn(n), reduce(xs), (step, expr, kind, n))
+                            else:
+                                with self.assertRaisesRegex(ValueError, 'empty range'):
+                                    fn(n)
+
+    def test_shared_extrema_and_count(self):
+        g = plan('let xs=range(n+5,n-10,-2).filter(x=>x%3==1); '
+                 'let a=xs.max(); let b=xs.min(); let c=xs.count(); a-b+c')
+        for mode in ('auto', 'discover', 'staged'):
+            fn = compile_fn(g, mode)
+            for n in (-2**31, -7, 0, 8, 2**31-1):
+                xs = [x for x in range(n+5,n-10,-2) if x%3==1]
+                self.assertEqual(fn(n), max(xs)-min(xs)+len(xs))
+
+    def test_extrema_large_and_empty(self):
+        for kind in ('min', 'max'):
+            g = plan(f'range(n-2147483648,n+2147483647).filter(x=>x%2!=0).{kind}()')
+            fn = compile_fn(g, 'auto')
+            for n in (-2**31, 2**31-1):
+                edge = n-2**31 if kind == 'min' else n+2**31-2
+                self.assertEqual(fn(n), edge if edge%2 else edge+(1 if kind=='min' else -1))
+            for body in ('range(1,1)', 'range(0,n).filter(x=>x%2==0).filter(x=>x%2!=0)'):
+                g = plan(body+f'.{kind}()')
+                for mode in ('auto', 'staged'):
+                    with self.assertRaisesRegex(ValueError, 'empty range'):
+                        compile_fn(g, mode)(9)
+
+    def test_extrema_degree_limit_and_validation(self):
+        g = plan('range(1,n).map(x=>x*x*x).max()')
+        with self.assertRaisesRegex(ValueError, 'staged'):
+            compile_fn(g, 'auto')
+        self.assertEqual(compile_fn(g, 'staged')(5), 64)
+        for body in ('range(1,n).min(1)', 'range(1,n).max().count()', 'n.max()'):
+            with self.assertRaises(ValueError):
+                plan(body)
+
+    def test_empty_extreme_stream_record(self):
+        cmd = [sys.executable, 'axiom.py']
+        path = 'examples/max_seven.ax'
+        code = subprocess.check_output(cmd+['build', path], cwd=ROOT, text=True)
+        for run in (cmd+['run', path], [sys.executable, '-I', '-c', code]):
+            result = subprocess.run(run+['--stream'], input='15\n1000000000\n6\n',
+                                    cwd=ROOT, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, '14\n999999994\n')
+            self.assertIn('record 3: max() on empty range', result.stderr)
+
     def test_count_threes_no_loop(self):
         graph = parse((ROOT/'examples/count_threes.ax').read_text())
         self.assertIn('15*k', explain_range(graph)[0])

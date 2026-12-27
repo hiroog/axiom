@@ -1,0 +1,3 @@
+fn multiples_of_six(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 == 0).filter(x => x % 3 == 0).sum()
+}

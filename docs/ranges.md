@@ -10,6 +10,22 @@ python axiom.py build examples/range_shared.ax
 python axiom.py bench examples/triangular.ax
 ```
 
+## 複数の余り条件をまとめる
+
+v0.83 では `range` の後、最初の `map` または `sum` の前に複数の余り条件と大小比較を任意の順で書けます。各条件は元の整数 x に対して判定します。
+
+| 条件 | 合計の対象 |
+|---|---|
+| `x % 2 == 0` かつ `x % 3 == 0` | 6の倍数 |
+| `x % 4 == 1` かつ `x % 6 == 3` | 12で割って9余る整数（−3、9、21など） |
+| `x % 4 == 1` かつ `x % 6 == 2` | 奇数と偶数を同時に要求するため空集合 |
+
+条件を満たす値を `x = m*k + r` と表します。次の条件が `x % d == a` なら、`a - r` が m と d の最大公約数で割り切れない場合、合計は常に0です。割り切れる場合は、両方を満たす値を m と d の最小公倍数を刻みとする等差数列にまとめます。入力と端点の取り得る範囲に候補が高々1つなら、その候補を含む区間に絞り、以後は刻みを大きくしません。
+
+auto と discover はこの変換を使います。staged は各条件を順に判定するため、結果を照合できます。[6の倍数の合計](../examples/multiples_of_six.ax) は `h = max(0, n // 6)` とすると `3*h*(h+1)` です。
+
+Windows、CPython 3.12.16 で `python axiom.py bench examples/multiples_of_six.ax` を実行しました。n が100万のとき、1回あたり staged は61,517.4 µs、auto は0.4601 µsでした。5回の計測の中央値で、コンパイルと入出力を含みません。[全4条件のCSV](../benchmarks/results/multiples_of_six.csv)
+
 ## 比較で上下限を絞り込む
 
 v0.82 の Python 版では、`range` と最初の `map` の間で、変数と符号付き32ビット整数リテラルを比較する `filter` を複数回使えます。`map` を省いてそのまま `sum()` も使えます。
@@ -30,7 +46,7 @@ fn squares_above_100(n: i32) -> int {
 }
 ```
 
-余り条件は比較の前後どちらにも1回だけ置けます。上の例では `x = 2*k` なので、`x > 100` は `k >= 51` になります。一般に `x = m*k + r` のとき、下端と上端をそれぞれ `ceil((端点 - r) / m)` に置き換えます。auto と discover は変換後の区間で和を直接計算し、staged は元の範囲で各条件を順番に判定します。
+余り条件は比較の前後どちらにも置けます。上の例では `x = 2*k` なので、`x > 100` は `k >= 51` になります。一般に `x = m*k + r` のとき、下端と上端をそれぞれ `ceil((端点 - r) / m)` に置き換えます。auto と discover は変換後の区間で和を直接計算し、staged は元の範囲で各条件を順番に判定します。
 
 [101から n までの合計](../examples/above_100.ax) を Windows、CPython 3.12.16 で測定しました。`python axiom.py bench examples/above_100.ax` で n が100万のとき、1回あたり staged は41,457.6 µs、auto は0.4435 µsでした。5回の計測の中央値で、コンパイルと入出力を含みません。[全4条件のCSV](../benchmarks/results/above_100.csv)
 

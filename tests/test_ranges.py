@@ -8,6 +8,7 @@ import unittest
 
 from axiom import compile_fn, emit, parse
 from src.frontend import explain, parse_ir
+from src.ranges import explain_range, lower_range
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -17,6 +18,56 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_multiples_of_six(self):
+        graph = parse((ROOT/'examples/multiples_of_six.ax').read_text())
+        self.assertIn('6*k', explain_range(graph)[0])
+        for mode in ('auto', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in (-2**31, -1, 0, 5, 6, 7, 12, 10**9, 2**31-1):
+                count = max(0, n//6)
+                self.assertEqual(fn(n), 3*count*(count+1))
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.Mod, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_combined_residues(self):
+        for a, b in ((1, 3), (2, 3), (4, 6), (6, 4), (4, 4), (8, 4)):
+            for r in range(a):
+                for s in range(b):
+                    graph = plan(f'range(-24,n).filter(x=>x%{a}=={r})'
+                                 f'.filter(y=>y%{b}=={s}).map(t=>t*t+1).sum()')
+                    fast, slow = (compile_fn(graph, m) for m in ('auto', 'staged'))
+                    for n in (-25, -24, -17, -1, 0, 1, 12, 25):
+                        expected = sum(x*x+1 for x in range(-24,n) if x%a == r and x%b == s)
+                        self.assertEqual(fast(n), expected, (a, b, r, s, n))
+                        self.assertEqual(slow(n), expected)
+
+    def test_incompatible_residues_fold_to_zero(self):
+        graph = plan('range(-10,n).filter(x=>x%4==1).filter(x=>x%6==2)'
+                     '.filter(x=>x%5==0).map(x=>x+1).sum()')
+        self.assertIn('empty intersection', explain_range(graph)[0])
+        self.assertEqual(lower_range(graph, 'auto').strip(), 'def main(data):\n    return 0')
+        self.assertEqual(compile_fn(graph, 'auto')(2**31-1), 0)
+
+    def test_shared_chain_with_clips(self):
+        graph = plan('let xs=range(-12,n).filter(x=>x%2==0); '
+                     'let a=xs.sum(); let b=xs.filter(x=>x>0).filter(x=>x%3==1)'
+                     '.filter(x=>x%5==4).filter(x=>x<=70).sum(); a+b')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in range(-15, 100):
+                xs = range(-12, n, 2)
+                self.assertEqual(fn(n), sum(xs)+sum(x for x in xs if 0 < x <= 70 and x%30 == 4))
+
+    def test_large_period_keeps_negative_candidate(self):
+        graph = plan('range(-10,n).filter(x=>x%2147483647==2147483646)'
+                     '.filter(x=>x%2147483646==2147483645).filter(x=>x%3==2).sum()')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            self.assertEqual(fn(-1), 0)
+            self.assertEqual(fn(0), -1)
+            self.assertEqual(fn(10), -1)
+
     def test_above_100_no_loop(self):
         graph = parse((ROOT/'examples/above_100.ax').read_text())
         for mode in ('auto', 'discover'):
@@ -97,9 +148,8 @@ class RangeTests(unittest.TestCase):
                           'y%2==0', 'x%n==0', 'x%2!=0', 'x%2==n'):
             with self.assertRaises(ValueError, msg=predicate):
                 plan('range(0,n).filter(x=>'+predicate+').sum()')
-        for prefix in ('.map(x=>x+1)', '.filter(x=>x%3==1)'):
-            with self.assertRaises(ValueError):
-                plan('range(0,n)'+prefix+'.filter(x=>x%2==0).sum()')
+        with self.assertRaises(ValueError):
+            plan('range(0,n).map(x=>x+1).filter(x=>x%2==0).sum()')
 
     def test_billion_and_i32_boundaries(self):
         source = (ROOT/'examples/triangular.ax').read_text()
@@ -156,7 +206,6 @@ class RangeTests(unittest.TestCase):
                      'range(0,n).filter(x=>x!=0).sum()', 'range(0,n).sort().take(1)',
                      'range(0,n).filter(x=>x>2147483648).sum()',
                      'range(0,n).map(x=>x*x).filter(x=>x>0).sum()',
-                     'range(0,n).filter(x=>x%2==0).filter(x=>x>0).filter(x=>x%3==1).sum()',
                      'range(0,2147483648).sum()', 'let xs=range(0,n);range(0,xs).sum()']:
             with self.assertRaises(ValueError, msg=expr):
                 plan(expr)

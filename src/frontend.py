@@ -571,11 +571,8 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
             if scalar and (match := RESIDUE.match(source, pos)):
-                base = current
-                while nodes[base].kind == 'clip':
-                    base = nodes[base].inputs[0]
-                if nodes[base].kind != 'range':
-                    raise ValueError('range accepts one remainder filter before map()')
+                if nodes[current].kind not in ('range', 'clip', 'residue'):
+                    raise ValueError('range remainder filters must precede map()')
                 modulus, remainder = literal(match[2]), literal(match[3])
                 if not 0 <= remainder < modulus:
                     raise ValueError('expected 0 <= remainder < modulus')

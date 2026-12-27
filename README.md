@@ -1,4 +1,4 @@
-# Axiom 0.82 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.83 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,24 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 複数の余り条件をまとめる（Python版）
+
+v0.83 では、2の倍数かつ3の倍数を選ぶ次の式を、6の倍数の和に変換します。
+
+```axiom
+fn multiples_of_six(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 == 0).filter(x => x % 3 == 0).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/multiples_of_six.ax
+python axiom.py check examples/multiples_of_six.ax --ir
+python axiom.py bench examples/multiples_of_six.ax
+```
+
+余りが0以外でも使えます。条件が両立しなければ合計は0です。[変換の仕組みと測定結果](docs/ranges.md#複数の余り条件をまとめる)
 
 ## 比較で範囲を絞り込む（Python版）
 

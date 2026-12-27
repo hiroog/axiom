@@ -1,5 +1,6 @@
 """Contiguous integer ranges. All arithmetic after input validation is exact."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from math import gcd
 import re
 
 from src.conditions import render, scalar_lowering
@@ -34,21 +35,86 @@ def endpoint(text, resolve):
     return Bound(bool(match), int(digits))
 
 
+# Each endpoint is an i32 literal or the sum of two i32 values.
+MIN_BOUND, MAX_BOUND = -(2**32), 2**32
+
+
+@dataclass(frozen=True)
+class Progression:
+    """Values x = step*k + residue in a clipped half-open source range."""
+    base: int
+    lo: int = MIN_BOUND
+    hi: int = MAX_BOUND
+    residue: int = 0
+    step: int = 1
+
+    @property
+    def empty(self):
+        return self.lo + (self.residue - self.lo) % self.step >= self.hi
+
+    def clip(self, op, value):
+        lo, hi = self.lo, self.hi
+        if op in ('>', '>=', '=='):
+            lo = max(lo, value + (op == '>'))
+        if op in ('<', '<=', '=='):
+            hi = min(hi, value + (op != '<'))
+        return replace(self, lo=lo, hi=hi)
+
+    def intersect(self, modulus, target):
+        # Solve step*k = target - residue (mod modulus) for the index k.
+        if self.empty:
+            return self
+        common = gcd(self.step, modulus)
+        delta = target - self.residue
+        if delta % common:
+            return replace(self, hi=self.lo)
+        period = modulus // common
+        if period == 1:
+            return self
+        k = (delta // common * pow(self.step // common, -1, period)) % period
+        step = self.step * period
+        residue = self.residue + self.step * k
+        # Once at most one value fits, keep a singleton interval instead of
+        # growing the combined step and subsequent polynomial coefficients.
+        if step >= self.hi - self.lo:
+            first = self.lo + (residue - self.lo) % step
+            return Progression(self.base, first, min(self.hi, first + 1))
+        return replace(self, step=step, residue=residue)
+
+    def bounds(self):
+        lo, hi = f'lo{self.base}', f'hi{self.base}'
+        if self.lo != MIN_BOUND:
+            lo = f'max({lo}, {self.lo})'
+        if self.hi != MAX_BOUND:
+            hi = f'min({hi}, {self.hi})'
+        if self.step == 1:
+            return lo, hi
+        offset = self.step - 1 - self.residue
+        return tuple(f'({end} + {offset}) // {self.step}' for end in (lo, hi))
+
+
 def analyze(graph):
+    return _analyze(graph)[:2]
+
+
+def _analyze(graph):
     """Keep a polynomial per array and fold linear combinations per source."""
     live = graph.live()
-    arrays, totals = {}, {}
+    arrays, totals, progressions = {}, {}, {}
     for i, node in enumerate(graph.values):
         if i not in live:
             continue
         if node.kind == 'range':
+            progressions[i] = Progression(i)
             arrays[i] = (i, X)
-        elif node.kind == 'clip':
-            # The interval changes, but the mapping from index to value does not.
-            arrays[i] = (i, arrays[node.inputs[0]][1])
-        elif node.kind == 'residue':
-            # Index matching elements by k, where x = modulus*k + remainder.
-            arrays[i] = (i, (node.integer, node.count))
+        elif node.kind in ('clip', 'residue'):
+            parent = progressions[node.inputs[0]]
+            if node.kind == 'clip':
+                seq = parent.clip(node.stage.op, node.stage.value)
+            else:
+                seq = parent.intersect(node.count, node.integer)
+            progressions[i] = seq
+            arrays[i] = (i, (seq.residue, seq.step))
         elif node.kind == 'map':
             src, poly = arrays[node.inputs[0]]
             arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly))
@@ -61,7 +127,7 @@ def analyze(graph):
                 other, b = totals[right]
                 if src == other:
                     totals[i] = (src, combine(a, node.kind, b))
-    return arrays, totals
+    return arrays, totals, progressions
 
 
 def shifted_sum(q, bounds):
@@ -73,10 +139,13 @@ def shifted_sum(q, bounds):
 
 
 def explain_range(graph):
-    arrays, totals = analyze(graph)
+    arrays, totals, progressions = _analyze(graph)
     rows = []
     for i, (src, poly) in totals.items():
         source = graph.values[src]
+        if progressions[src].empty:
+            rows.append(f'%{i}: 0 (empty intersection)')
+            continue
         if source.kind in ('clip', 'residue'):
             rows.append(f'%{i}: sum({display(poly, "k")}) for x = '
                         f'{display(arrays[src][1], "k")} in %{src} (closed-form)')
@@ -129,8 +198,9 @@ def lower_range(graph, mode):
         if affine is not None:
             return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
-    arrays, totals = analyze(graph)
-    summed_sources = {src for src, _ in totals.values()}
+    arrays, totals, progressions = _analyze(graph)
+    summed_sources = {src for src, _ in totals.values() if not progressions[src].empty}
+    bases = {progressions[src].base for src in summed_sources}
     lines = ['def main(data):']
     cached = {}
 
@@ -140,6 +210,8 @@ def lower_range(graph, mode):
         if not closed or idx not in totals:
             return f'v{idx}'
         src, poly = totals[idx]
+        if progressions[src].empty:
+            return '0'
         if (src, poly) in cached:
             return cached[src, poly]
         if len(poly) <= 2:
@@ -171,28 +243,12 @@ def lower_range(graph, mode):
             continue
         if node.kind == 'literal':
             lines.append(f'    v{i} = {node.integer}')
-        elif node.kind == 'range':
+        elif node.kind == 'range' and (not closed or i in bases):
             lo, hi = (b.render('data') for b in node.bounds)
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif node.kind == 'clip' and closed:
-            base, = node.inputs
-            op, value = node.stage.op, node.stage.value
-            # x = m*k + r. Convert x >= value and x < value to k bounds.
-            r, m = arrays[i][1]
-            lo, hi = f'lo{base}', f'hi{base}'
-            if op in ('>', '>=', '=='):
-                start = (value + (op == '>') - r + m - 1) // m
-                lo = f'max({lo}, {start})'
-            if op in ('<', '<=', '=='):
-                stop = (value + (op != '<') - r + m - 1) // m
-                hi = f'min({hi}, {stop})'
+        elif node.kind in ('clip', 'residue') and closed and i in summed_sources:
+            lo, hi = progressions[i].bounds()
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif node.kind == 'residue' and closed:
-            base, = node.inputs
-            # ceil((bound - remainder) / modulus), including negative bounds.
-            offset = node.count - 1 - node.integer
-            for end in ('lo', 'hi'):
-                lines.append(f'    {end}{i} = ({end}{base} + {offset}) // {node.count}')
         elif node.kind == 'sum' and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]

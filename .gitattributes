@@ -1,0 +1,7 @@
+# Bootstrap compares generated modules byte for byte.
+/src/_count_policy.py text eol=lf
+/src/_endpoint.py text eol=lf
+/src/_interval_fit.py text eol=lf
+/src/_lexer.py text eol=lf
+/src/_search_budget.py text eol=lf
+/src/_symbols.py text eol=lf

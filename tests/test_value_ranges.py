@@ -483,6 +483,121 @@ class EqualPolynomialTests(unittest.TestCase):
         self.assertEqual(comparisons(g), 2)
 
 
+class PartialBranchTests(unittest.TestCase):
+    def test_residual_test_budget(self):
+        for n, count in ((8, 9), (9, 11)):
+            body = ''.join(f'if y<{i} {{{i}}} else ' for i in range(n)) + '{x}'
+            g = parse('fn score(x:int,y:int){if x<0 {x*x} else {'+body+'}} '
+                      'fn main(x:int,y:int){let t=score(x,y); if x>=0 {t} else {0}}')
+            self.assertEqual(comparisons(g), count)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-1, 0, 17), range(-1, 11)):
+                self.assertEqual(fast(args), ref(args))
+
+    def test_unresolved_outer_and_inner_tests(self):
+        for score in ('if y>0 {x+1} else if x<0 {x*x} else {x-1}',
+                      'if x>=0 {if y>0 {x+1} else {x-1}} else {x*x}'):
+            g = parse('fn score(x:int,y:int){'+score+'} '
+                      'fn main(x:int,y:int){let t=score(x,y); if x>=0 {t} else {0}}')
+            self.assertEqual(comparisons(g, 'staged'), 3)
+            self.assertEqual(comparisons(g), 2)
+            fast = compile_fn(g, 'auto')
+            for x, y in product((-2**200, -1, 0, 1, 2**200), repeat=2):
+                self.assertEqual(fast((x, y)), 0 if x < 0 else x + (1 if y > 0 else -1))
+
+    def test_combined_path_facts(self):
+        for src in (
+            'fn score(x:int,y:int,z:int){if y>z {if x>z {x-z} else {x*z}} else {y}} '
+            'fn main(a:int,b:int,c:int){let t=score(c,b,a); if c>b {t} else {0}}',
+            'fn score(x:int,y:int,z:int){if z>0 {if x==y {x+y} else {x*y}} else {z}} '
+            'fn main(a:int,b:int,c:int){let t=score(a,b,c); if a==b {t} else {0}}',
+        ):
+            g = parse(src)
+            self.assertEqual(comparisons(g), 2)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-2**200, -1, 0, 1, 2**200), repeat=3):
+                self.assertEqual(fast(args), ref(args))
+
+    def test_partial_result_is_local(self):
+        g = parse('fn score(x:int,y:int){if y>0 {x+1} else if x<0 {x*x} else {x-1}} '
+                  'fn main(x:int,y:int){let t=score(x,y); let u=if x>=0 {t} else {0}; u+t}')
+        self.assertEqual(comparisons(g), 3)  # Do not duplicate the shared score.
+        fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+        for args in product((-2**200, -1, 0, 1, 2**200), repeat=2):
+            self.assertEqual(fast(args), ref(args))
+
+
+class CallerRangeTests(unittest.TestCase):
+    def test_literal_bounds(self):
+        cases = (-2**200, -2, -1, 0, 1, 2, 2**200)
+        for outer, inner, limit, positive in product(OPS, OPS, (-1, 0, 1), (True, False)):
+            arms = '{t} else {7}' if positive else '{7} else {t}'
+            with self.subTest(outer=outer, inner=inner, limit=limit, positive=positive):
+                g = parse(f'fn score(x:int){{if x{inner}0 {{x+1}} else {{x*x}}}} '
+                          f'fn main(x:int){{let t=score(x); if x{outer}{limit} {arms}}}')
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                outcomes = set()
+                for x in cases:
+                    if OPS[outer](x, limit) == positive:
+                        outcomes.add(OPS[inner](x, 0))
+                    self.assertEqual(fast(x), ref(x))
+                self.assertEqual(comparisons(g), 1 if len(outcomes) == 1 else 2)
+
+    def test_order_and_exclusions(self):
+        for first, second in [('y>=0', 'x>y'), ('x>y', 'y>=0'),
+                              ('x>=0', 'x!=0'), ('x!=0', 'x>=0')]:
+            g = parse('fn score(x:int){if x>0 {x+1} else {x*x}} '
+                      'fn main(x:int,y:int){let t=score(x); '
+                      'if '+first+' {if '+second+' {t} else {0}} else {0}}')
+            self.assertEqual(comparisons(g), 2)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-2**200, -1, 0, 1, 2**200), repeat=2):
+                self.assertEqual(fast(args), ref(args))
+
+    def test_shared_result(self):
+        g = parse('fn score(x:int){if x>0 {x+1} else {x*x}} '
+                  'fn main(x:int){let t=score(x); let r=if x>10 {t} else {0}; r+t}')
+        fast = compile_fn(g, 'auto')
+        for x in (-2**200, 0, 1, 10, 11, 2**200):
+            self.assertEqual(fast(x), (x+1 if x>0 else x*x) * (2 if x>10 else 1))
+
+
+class CallerOrderTests(unittest.TestCase):
+    def test_transitive_comparisons(self):
+        # Three distinct representatives cover every relative order, including ties.
+        cases = list(product((-2**200, 0, 2**200), repeat=3))
+        for first, second, inner in product(OPS, repeat=3):
+            with self.subTest(first=first, second=second, inner=inner):
+                g = parse('fn score(x:int,z:int){if z'+inner+'x {x-z} else {x*z}} '
+                          'fn main(a:int,b:int,c:int){let t=score(a,c); '
+                          'if a'+first+'b {if b'+second+'c {t} else {1}} else {2}}')
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                outcomes = set()
+                for a, b, c in cases:
+                    if OPS[first](a, b) and OPS[second](b, c):
+                        outcomes.add(OPS[inner](c, a))
+                    self.assertEqual(fast((a,b,c)), ref((a,b,c)))
+                self.assertEqual(comparisons(g), 2 if len(outcomes) == 1 else 3)
+
+    def test_transitive_false_branches(self):
+        g = parse('fn score(x:int,z:int){if x>z {x-z} else {x*z}} '
+                  'fn main(a:int,b:int,c:int,d:int){let t=score(a,d); '
+                  'if a<=b {0} else if b<c {1} else if c<d {2} else {t}}')
+        self.assertEqual(comparisons(g), 3)
+        fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+        for args in product((-3, 0, 1, 2**160), repeat=4):
+            self.assertEqual(fast(args), ref(args))
+
+    def test_transitive_shared_result(self):
+        g = parse('fn score(x:int,z:int){if x>z {x-z} else {x*z}} '
+                  'fn main(a:int,b:int,c:int){let t=score(a,c); '
+                  'let r=if a>b {if b>c {t} else {0}} else {0}; r+t}')
+        fast = compile_fn(g, 'auto')
+        for a, b, c in product((-3, 0, 1, 2**160), repeat=3):
+            score = a-c if a > c else a*c
+            self.assertEqual(fast((a,b,c)), 2*score if a > b > c else score)
+
+
 class CallerEqualityTests(unittest.TestCase):
     def test_direct_guard_and_polynomial(self):
         for op, branches in [('==', '{t} else {0}'), ('!=', '{0} else {t}')]:
@@ -493,6 +608,29 @@ class CallerEqualityTests(unittest.TestCase):
             fast = compile_fn(g, 'auto')
             for x, y in product((-2**200, 0, 1), repeat=2):
                 self.assertEqual(fast((x,y)), 2*x*x if x == y else 0)
+
+    def test_caller_order(self):
+        for outer, inner, reverse, positive in product(OPS, OPS, (False, True), (False, True)):
+            args = 'y,x' if reverse else 'x,y'
+            arms = '{t} else {0}' if positive else '{0} else {t}'
+            g = parse('fn score(a:int,b:int){if a'+inner+'b {a-b} else {a*b}} '
+                      'fn main(x:int,y:int){let t=score('+args+'); if x'+outer+'y '+arms+'}')
+            cases = list(product((-2**200, -1, 0, 1, 2**200), repeat=2))
+            possible = {OPS[inner](y,x) if reverse else OPS[inner](x,y)
+                        for x,y in cases if OPS[outer](x,y) == positive}
+            with self.subTest(outer=outer, inner=inner, reverse=reverse, positive=positive):
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                for pair in cases:
+                    self.assertEqual(fast(pair), ref(pair))
+                if len(possible) == 1:
+                    self.assertLessEqual(comparisons(g), 1)
+
+    def test_caller_order_shared_result(self):
+        g = parse('fn score(a:int,b:int){if a>b {a-b} else {a*b}} '
+                  'fn main(x:int,y:int){let t=score(x,y); let r=if x>y {t} else {0}; r+t}')
+        fast = compile_fn(g, 'auto')
+        for x, y in product((-2**200, -1, 0, 1, 2**200), repeat=2):
+            self.assertEqual(fast((x, y)), 2*(x-y) if x > y else x*y)
 
     def test_producer_comparisons_and_argument_order(self):
         for op, compare in OPS.items():

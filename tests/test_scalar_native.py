@@ -24,6 +24,39 @@ class WidthTests(unittest.TestCase):
             self.assertEqual(width((0, k, ())), wider)
         self.assertIsNone(width((-float('inf'), 0, ())))
 
+    def test_partial_branch_codegen(self):
+        g = parse('fn score(x:int,y:int){if y>0 {x+1} else if x<0 {x*x} else {x-1}} '
+                  'fn main(x:int,y:int){let t=score(x,y); if x>=0 {t} else {0}}')
+        code = emit_c(g)
+        self.assertNotIn('mpz_mul(', code)
+        self.assertIn('mpz_add', code)
+        self.assertIn('mpz_sub', code)
+
+    def test_caller_range_codegen(self):
+        g = parse('fn score(x:int){if x>0 {x+1} else {x*x}} '
+                  'fn main(x:int){let t=score(x); if x>10 {t} else {0}}')
+        code = emit_c(g)
+        self.assertIn('mpz_cmp_si(v0, (10L))', code)
+        self.assertEqual(code.count('mpz_cmp_si(v0,'), 1)
+        self.assertNotIn('mpz_mul(', code)
+
+    def test_transitive_order_codegen(self):
+        g = parse('fn score(x:int,z:int){if x>z {x-z} else {x*z}} '
+                  'fn main(a:int,b:int,c:int){let t=score(a,c); '
+                  'if a>b {if b>c {t} else {0}} else {0}}')
+        code = emit_c(g)
+        self.assertEqual(code.count('mpz_cmp('), 2)
+        self.assertIn('mpz_sub(', code)
+        self.assertNotIn('mpz_mul(', code)
+
+    def test_caller_order_codegen(self):
+        g = parse('fn score(a:int,b:int){if a>b {a-b} else {a*b}} '
+                  'fn main(x:int,y:int){let t=score(x,y); if x>y {t} else {0}}')
+        code = emit_c(g)
+        self.assertEqual(code.count('mpz_cmp('), 1)
+        self.assertIn('mpz_sub(', code)
+        self.assertNotIn('mpz_mul(', code)
+
     def test_limits(self):
         p = parse('fn f(n:int){n+1}')
         with self.assertRaises(ValueError):

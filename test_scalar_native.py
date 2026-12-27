@@ -71,6 +71,14 @@ class NativeScalar(unittest.TestCase):
         self.assertNotIn('mpz_mul(', code)
         self.assertNotIn('__builtin_mul_overflow', code)
 
+    def test_equal_branch_scaled_square(self):
+        src = ('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+               'let total=x*x+y*y+z*z; if d==0 {total} else {x-y}}')
+        values = [-2**240, -2**32, 0, 7, 2**31, 2**240]
+        code = self.run_cases(src, list(product(values, repeat=3)))
+        self.assertEqual(code.count('mpz_mul('), 2)
+        self.assertEqual(code.count('__builtin_mul_overflow'), 2)
+
     def test_propagation(self):
         code = self.run_cases((ROOT/'value_ranges.ax').read_text(), list(product(VALUES, repeat=2)),
                               ['[1]', '[1,2,3]', '[1,2]x', '[1,true]', '[0,1]\0'])

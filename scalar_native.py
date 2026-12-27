@@ -130,6 +130,11 @@ def _body(graph, trees, domains, live, *, fast, direct=False):
             put('} else {', depth)
             emit_tree(no, depth + 1)
             put('}', depth)
+        elif t[0] == '*' and t[1][0] == '*':
+            # Lowering only nests a square times a positive integer. If the
+            # result fits its destination then the intermediate square fits too.
+            emit_tree(t[1], depth)
+            arithmetic((dest, size), '*', atom(t[2]), depth)
         elif t[0] in ARITH:
             arithmetic(atom(t[1]), t[0], atom(t[2]), depth)
         else:

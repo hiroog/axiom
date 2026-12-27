@@ -580,7 +580,45 @@ def _square_forest(left, right):
         if x != y:
             tests.append((a, b))
             groups = {v: x if g == y else g for v, g in groups.items()}
-    return sign, tests
+    return sign, tests, groups
+
+
+def _equal_branch(t, inputs, groups, forms, slot):
+    """Substitute equal IDs only on the path where every forest edge holds."""
+    def polynomial(expr):
+        if expr[0] == 'lit':
+            return {(): expr[1]} if expr[1] else {}
+        if expr[0] == 'ref':
+            v = inputs[expr[1]]
+            return forms.get(v, {(v,): 1})
+        return Expansion().combine(polynomial(expr[1]), expr[0], polynomial(expr[2]))
+
+    try:
+        original = polynomial(t)
+    except TooLarge:
+        return None
+    reduced = {}
+    for factors, coefficient in original.items():
+        key = tuple(sorted(groups.get(v, v) for v in factors))
+        reduced[key] = reduced.get(key, 0) + coefficient
+    reduced = {k: c for k, c in reduced.items() if c}
+    if reduced == original or len(reduced) > 1:
+        return None
+    if not reduced:
+        return ('lit', 0)
+    (key, c), = reduced.items()
+    if not MIN <= c <= MAX:
+        return None
+    if not key:
+        return ('lit', c)
+    if len(key) == 1:
+        ref = ('ref', slot(key[0]))
+        return ref if c == 1 else ('*', ref, ('lit', c))
+    if len(key) == 2 and key[0] == key[1] and c > 0:
+        ref = ('ref', slot(key[0]))
+        square = ('*', ref, ref)
+        return square if c == 1 else ('*', square, ('lit', c))
+    return None
 
 
 def _zero_test(node, tree, ranges, forms):
@@ -602,7 +640,7 @@ def _zero_test(node, tree, ranges, forms):
     proof = _square_forest(left, right)
     if not proof:
         return None
-    sign, tests = proof
+    sign, tests, groups = proof
     # The difference is either zero or has the proven strict sign.
     if OPS[op](0, 0) == OPS[op](sign, 0):
         return None
@@ -621,7 +659,8 @@ def _zero_test(node, tree, ranges, forms):
             return t
         return (t[0], remap(t[1]), remap(t[2]))
 
-    result, fallback = remap(yes), remap(no)
+    result = _equal_branch(yes, node.inputs, groups, forms, slot) or remap(yes)
+    fallback = remap(no)
     for a, b in reversed(tests):
         result = ('if', slot(a), '==', ('ref', slot(b)), result, fallback)
     return replace(node, inputs=tuple(slots), condition=result)

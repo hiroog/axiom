@@ -481,3 +481,48 @@ class EqualPolynomialTests(unittest.TestCase):
                   'let t=x*x*x+y*y*y+z*z*z+x+y+z+5; if d==0 {t} else {0}}')
         self.assertEqual(arithmetic_count(g), 5)
         self.assertEqual(comparisons(g), 2)
+
+
+class CallerEqualityTests(unittest.TestCase):
+    def test_direct_guard_and_polynomial(self):
+        for op, branches in [('==', '{t} else {0}'), ('!=', '{0} else {t}')]:
+            g = parse('fn score(x:int,y:int){x*x+y*y} '
+                      'fn main(x:int,y:int){let t=score(x,y); if x'+op+'y '+branches+'}')
+            self.assertEqual(arithmetic_count(g), 2)
+            self.assertEqual(comparisons(g), 1)
+            fast = compile_fn(g, 'auto')
+            for x, y in product((-2**200, 0, 1), repeat=2):
+                self.assertEqual(fast((x,y)), 2*x*x if x == y else 0)
+
+    def test_producer_comparisons_and_argument_order(self):
+        for op, compare in OPS.items():
+            src = ('fn score(a:int,b:int){if a'+op+'b {a+b} else {a*b}} '
+                   'fn main(x:int,y:int){let t=score(y,x); if x==y {t} else {x-y}}')
+            g = parse(src)
+            self.assertEqual(comparisons(g, 'staged'), 2)
+            self.assertEqual(comparisons(g), 1)
+            fast, ref = (compile_fn(g, m) for m in ('auto','staged'))
+            for x, y in product((-2**200, -1, 0, 1, 2**200), repeat=2):
+                expected = (2*x if compare(x,y) else x*x) if x == y else x-y
+                self.assertEqual(fast((x,y)), expected)
+                self.assertEqual(ref((x,y)), expected)
+
+    def test_square_proof_and_nested_helpers(self):
+        g = parse('fn inner(a:int,b:int){if a<b {a*b} else {a+b}} '
+                  'fn outer(a:int,b:int,c:int){let r=inner(b,c); if a==b {r} else {b*c}} '
+                  'fn main(x:int,y:int,z:int){let t=outer(x,y,z); '
+                  'let d=(x-y)*(x-y)+(y-z)*(y-z); if d==0 {t} else {0}}')
+        self.assertEqual(comparisons(g), 2)
+        self.assertEqual(arithmetic_count(g), 1)
+        fast = compile_fn(g, 'auto')
+        for args in product((-2**200, 0, 1), repeat=3):
+            self.assertEqual(fast(args), 2*args[0] if len(set(args)) == 1 else 0)
+
+    def test_shared_and_unproven_uses(self):
+        for body in ('let r=if x==y {t} else {0}; r+t', 'if x==z {t} else {0}',
+                     'if x<y {t} else {x}', 'if x!=y {t} else {0}'):
+            g = parse('fn score(a:int,b:int){if a==b {a+b} else {a*b}} '
+                      'fn main(x:int,y:int,z:int){let t=score(x,y); '+body+'}')
+            fast, ref = (compile_fn(g, m) for m in ('auto','staged'))
+            for args in product((-3, 0, 1, 2**160), repeat=3):
+                self.assertEqual(fast(args), ref(args))

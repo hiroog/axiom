@@ -87,6 +87,14 @@ class NativeScalar(unittest.TestCase):
                      '0-y*y*y+x*x-3*z+9', 'x*x*x+y*y*y+z*z*z-3*x*y*z'):
             self.run_cases(prefix+expr+'; if d==0 {t} else {0}}', cases)
 
+    def test_caller_equality(self):
+        src = ('fn score(a:int,b:int){if a==b {a+b} else {a*b}} '
+               'fn main(x:int,y:int){let t=score(y,x); if x==y {t} else {0}}')
+        cases = list(product((-2**240, -2**62, 0, 2**62, 2**240), repeat=2))
+        code = self.run_cases(src, cases)
+        self.assertEqual(code.count('mpz_cmp('), 1)
+        self.assertNotIn('mpz_add(', code)
+
     def test_propagation(self):
         code = self.run_cases((ROOT/'value_ranges.ax').read_text(), list(product(VALUES, repeat=2)),
                               ['[1]', '[1,2,3]', '[1,2]x', '[1,true]', '[0,1]\0'])

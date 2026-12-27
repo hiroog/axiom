@@ -46,5 +46,27 @@ def benchmark(records=100000, repeats=7):
                 print(f'{case},{name},{records},{median(times[name]):.2f},{stats[name]}')
 
 
+def benchmark_zero_test(records=10000, repeats=7):
+    """Time the generated Python function, excluding compilation and I/O."""
+    from axiom import compile_fn
+    graph = parse('fn main(x:int,y:int,z:int){let a=2*x*x+2*y*y+2*z*z-2*x*y-2*y*z-2*z*x; '
+                  'if a==0 {1} else {0}}')
+    fn = compile_fn(graph, 'auto')
+    print('bits,records,median_ms')
+    for bits in (30, 256, 1024):
+        x = 2**bits - 7
+        inputs = [(x, x+0, x+0), (x, x+0, x+1), (x, x-1, x+0), (-x, x, x+0)]
+        assert [fn(args) for args in inputs] == [1, 0, 0, 0]
+        batch = inputs * (records // 4)
+        times = []
+        for _ in range(repeats):
+            start = perf_counter()
+            total = sum(fn(args) for args in batch)
+            times.append((perf_counter() - start) * 1000)
+            if total != len(batch) // 4:
+                raise ValueError('incorrect zero test')
+        print(bits, len(batch), round(median(times), 3), sep=',')
+
+
 if __name__ == '__main__':
     benchmark()

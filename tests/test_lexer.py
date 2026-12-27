@@ -17,7 +17,7 @@ from src.ranges import lower_range
 PATTERN = re.compile(
     r"(?P<space>[ \r\n\t\v\f]+)|(?P<character>'(?:\\.|[^\\'\r\n])')"
     r"|(?P<keyword>(?:fn|if|else|let)\b)|(?P<identifier>[A-Za-z_][A-Za-z_0-9]*)"
-    r"|(?P<integer>[0-9]+)|(?P<operator>=>|->|[!<>=]=|[=<>!+*-])"
+    r"|(?P<integer>[0-9]+)|(?P<operator>=>|->|[!<>=]=|[=<>!+*%-])"
     r"|(?P<punctuation>[()\[\]{},;:.])", re.ASCII)
 
 

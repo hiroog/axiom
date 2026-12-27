@@ -43,6 +43,9 @@ def analyze(graph):
             continue
         if node.kind == 'range':
             arrays[i] = (i, X)
+        elif node.kind == 'residue':
+            # Index matching elements by k, where x = modulus*k + remainder.
+            arrays[i] = (i, (node.integer, node.count))
         elif node.kind == 'map':
             src, poly = arrays[node.inputs[0]]
             arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly))
@@ -70,6 +73,11 @@ def explain_range(graph):
     _, totals = analyze(graph)
     rows = []
     for i, (src, poly) in totals.items():
+        source = graph.values[src]
+        if source.kind == 'residue':
+            rows.append(f'%{i}: sum({display(poly, "k")}) for x = {source.count}*k + '
+                        f'{source.integer} in %{source.inputs[0]} (closed-form)')
+            continue
         if len(poly) <= 2:
             continue
         q, d = antidifference(poly)
@@ -119,6 +127,7 @@ def lower_range(graph, mode):
             return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
     arrays, totals = analyze(graph)
+    summed_sources = {src for src, _ in totals.values()}
     lines = ['def main(data):']
     cached = {}
 
@@ -144,8 +153,12 @@ def lower_range(graph, mode):
                 return f's{src}' if a == 1 else f'({a} * s{src})'
             return f'({a} * s{src} + {b} * n{src})'
         q, d = antidifference(poly)
-        numerator = shifted_sum(q, graph.values[src].bounds)
-        expr = horner(numerator, 'data')
+        if graph.values[src].kind == 'residue':
+            # Rounded bounds are not polynomials in the original input.
+            expr = f'({horner(q, f"hi{src}")} - {horner(q, f"lo{src}")})'
+        else:
+            numerator = shifted_sum(q, graph.values[src].bounds)
+            expr = horner(numerator, 'data')
         lines.append(f'    v{idx} = {expr} // {d} if n{src} else 0')
         cached[src, poly] = f'v{idx}'
         return f'v{idx}'
@@ -158,8 +171,15 @@ def lower_range(graph, mode):
         elif node.kind == 'range':
             lo, hi = (b.render('data') for b in node.bounds)
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-            if closed:
+            if closed and i in summed_sources:
                 lines.append(f'    n{i} = max(0, hi{i} - lo{i})')
+        elif node.kind == 'residue' and closed:
+            base, = node.inputs
+            # ceil((bound - remainder) / modulus), including negative bounds.
+            offset = node.count - 1 - node.integer
+            for end in ('lo', 'hi'):
+                lines.append(f'    {end}{i} = ({end}{base} + {offset}) // {node.count}')
+            lines.append(f'    n{i} = max(0, hi{i} - lo{i})')
         elif node.kind == 'sum' and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
@@ -169,7 +189,11 @@ def lower_range(graph, mode):
                 step = graph.values[cursor]
                 steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
-            lines.extend([f'    v{i} = 0', f'    for x in range(lo{src}, hi{src}):'])
+            source = graph.values[src]
+            base = source.inputs[0] if source.kind == 'residue' else src
+            lines.extend([f'    v{i} = 0', f'    for x in range(lo{base}, hi{base}):'])
+            if source.kind == 'residue':
+                lines.append(f'        if x % {source.count} != {source.integer}: continue')
             lines.extend(reversed(steps))
             lines.append(f'        v{i} += x')
         elif node.kind == 'if':

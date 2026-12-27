@@ -1,4 +1,4 @@
-# Axiom 0.80 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.81 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,24 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 余りで絞り込んだ整数の合計（Python版）
+
+v0.81 では、例えば1から n までの偶数の合計をループなしで計算できます。
+
+```axiom
+fn even_sum(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 == 0).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/even_sum.ax
+python axiom.py check examples/even_sum.ax --ir
+python axiom.py bench examples/even_sum.ax
+```
+
+結果は `250000000500000000` です。余りで絞り込んだ後に多項式の `map` も使えます。[変換の条件と実測結果](docs/ranges.md#余りで絞り込む)
 
 ## 連続整数の合計からループを消す（Python版）
 

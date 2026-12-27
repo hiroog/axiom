@@ -36,7 +36,7 @@ def classes(seed):
 def symbols(seed=False):
     """Positive entries are infix binding powers. Zero means not a symbol."""
     if seed:
-        table = dict.fromkeys('=!<>', OPERATOR)
+        table = dict.fromkeys('=!<>%', OPERATOR)
         table.update(dict.fromkeys('()[]{}:,;.', PUNCTUATION))
         table.update({'+': 1, '-': 1, '*': 2})
         return table

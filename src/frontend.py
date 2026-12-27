@@ -11,6 +11,8 @@ from src.ranges import Bound, RANGE, endpoint
 from src.polynomial import Expression, MAP, X, combine, parse_map
 
 BRACE = re.compile(CHAR + r'|[{}]')
+RESIDUE = re.compile(r'\.\s*filter\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\1\s*%'
+                     r'\s*([0-9]+)\s*==\s*([0-9]+)\s*\)\s*', re.ASCII)
 CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
 CLASSIFY = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*\)\s*', re.ASCII)
 HIST = re.compile(r'\.\s*histogram\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
@@ -185,6 +187,8 @@ class Graph:
                     args.append('optimized: ' + simplified)
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
+            if node.kind == 'residue':
+                args.append(f'x % {node.count} == {node.integer}')
             if node.stage and node.stage.polynomial:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
@@ -566,6 +570,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 continue
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
+            if scalar and (match := RESIDUE.match(source, pos)):
+                if nodes[current].kind != 'range':
+                    raise ValueError('a remainder filter must directly follow range()')
+                modulus, remainder = literal(match[2]), literal(match[3])
+                if not 0 <= remainder < modulus:
+                    raise ValueError('expected 0 <= remainder < modulus')
+                current = append(Value('residue', '[int]', (current,),
+                                       count=modulus, integer=remainder))
+                pos = match.end()
+                continue
             if scalar and (match := MAP.match(source, pos)):
                 poly, pos = parse_map(source, match, priority)
                 stage = Stage('map', polynomial=poly)
@@ -625,7 +639,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 else:
                     raise ValueError(f'unknown or malformed operation at character {pos+1}')
                 if scalar and stage.kind != 'map':
-                    raise ValueError('range sums support only arithmetic map stages')
+                    raise ValueError('range sums support a remainder filter followed by arithmetic maps')
                 stage_number += 1
                 try:
                     element, _ = stage.infer(dtype[1:-1])

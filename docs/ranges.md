@@ -1,4 +1,4 @@
-# v0.10　等差数列の和を直接求める
+# 等差数列の和を直接求める
 
 [examples/triangular.ax](../examples/triangular.ax) は入力としてJSON整数を1個受け取る。従来の配列入力も引き続き使える。今回の範囲式は Python 版に限定し、符号付き32ビット整数を入力した後は多倍長整数で計算する。
 
@@ -9,6 +9,27 @@ python axiom.py check examples/range_shared.ax --ir
 python axiom.py build examples/range_shared.ax
 python axiom.py bench examples/triangular.ax
 ```
+
+## 余りで絞り込む
+
+v0.81 では `range(lo, hi)` の直後に `.filter(x => x % m == r)` を1回書けます。m と r は整数リテラルで、`0 <= r < m <= 2147483647` が必要です。負の x でも余りは0以上です。例えば −5 を3で割った余りは1です。一般の式に対する剰余演算はまだ使えません。
+
+```axiom
+fn squares(n: i32) -> int {
+    range(-5, n).filter(x => x % 3 == 1).map(x => x*x).sum()
+}
+```
+
+条件を満たす整数は `x = m*k + r` と一意に表せます。次の両端を使うと、k は連続する整数になります。上端は含みません。
+
+```python
+start = (lo + m - 1 - r) // m
+stop = (hi + m - 1 - r) // m
+```
+
+`start >= stop` なら合計は0です。それ以外では、各要素の式に `m*k + r` を代入し、[多項式の和](polynomials.md)を両端から計算します。上の例では `(3*k + 1)**2` を合計します。実験的な discover モードもこの変換を使います。staged モードは元の範囲を走査して各値の余りを判定します。
+
+[偶数の合計](../examples/even_sum.ax) は `h = max(0, n // 2)` とすると `h*(h+1)` です。Windows、CPython 3.12.16 で `python axiom.py bench examples/even_sum.ax` を実行したところ、n が100万のとき、1回あたり staged は49,585.7 µs、auto は0.4495 µsでした。5回の計測の中央値で、コンパイルと入出力を含みません。[全4条件のCSV](../benchmarks/results/even_sum.csv)
 
 ## 何を省くか
 
@@ -35,7 +56,7 @@ def main(data):
 
 - 引数は i32 の1個。端点には整数定数、引数、引数の別名、またはその引数・別名に定数を足し引きした式を使える。定数は符号付き32ビットの範囲内。
 - range から始め、定数の加減算・乗算を行う map を任意の回数つなぎ、sum で合計する。let で同じ範囲を複数回参照できる。
-- 範囲式の filter、trace、任意の刻み幅、ネイティブ出力は未対応。途中の出力を省略してしまうような式は受け付けない。通常の配列の内容から連続性を推測する処理は行わない。
+- 範囲式の余り以外の filter、trace、任意の刻み幅、ネイティブ出力は未対応。途中の出力を省略してしまうような式は受け付けない。通常の配列の内容から連続性を推測する処理は行わない。
 - auto は式で直接計算する。staged は比較用に各要素を順に計算する。大きな入力で staged を指定すると実行に時間がかかる。
 
 ## 検証と測定

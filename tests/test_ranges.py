@@ -16,6 +16,48 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_even_sum_no_loop(self):
+        graph = parse((ROOT/'examples/even_sum.ax').read_text())
+        for mode in ('auto', 'discover'):
+            fast = compile_fn(graph, mode)
+            for n in (-2**31, -1, 0, 1, 2, 3, 10**9, 2**31-1):
+                m = max(0, n//2)
+                self.assertEqual(fast(n), m*(m+1))
+            code = ast.parse(emit(graph, mode, 1024))
+            main = next(t for t in code.body if isinstance(t, ast.FunctionDef) and t.name == 'main')
+            self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                                 for t in ast.walk(main)))
+
+    def test_residue_signed_bounds_and_maps(self):
+        for m in range(1, 9):
+            for r in range(m):
+                graph = plan(f'range(-18,n).filter(t=>t%{m}=={r})'
+                             '.map(x=>x*x-2*x+3).sum()')
+                fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+                for n in range(-21, 22):
+                    expected = sum(x*x-2*x+3 for x in range(-18, n) if x % m == r)
+                    self.assertEqual(fast(n), expected)
+                    self.assertEqual(slow(n), expected)
+
+    def test_shared_residues(self):
+        graph = plan('let xs=range(n-5,n+7); let ys=xs.filter(x=>x%3==1); '
+                     'let a=ys.sum(); let b=ys.map(x=>x*2).sum(); '
+                     'let c=xs.filter(x=>x%3==2).sum(); let d=xs.sum(); a+b-c+d')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in (-2**31, -5, 0, 8, 2**31-1):
+                xs = range(n-5, n+7)
+                self.assertEqual(fn(n), sum(x*(1,4,0)[x%3] for x in xs))
+
+    def test_invalid_residue_filters(self):
+        for predicate in ('x%0==0', 'x%2==2', 'x%2==-1', 'x%-1==0', 'x%2147483648==0',
+                          'y%2==0', 'x%n==0', 'x%2!=0', 'x%2==n'):
+            with self.assertRaises(ValueError, msg=predicate):
+                plan('range(0,n).filter(x=>'+predicate+').sum()')
+        for prefix in ('.map(x=>x+1)', '.filter(x=>x%3==1)'):
+            with self.assertRaises(ValueError):
+                plan('range(0,n)'+prefix+'.filter(x=>x%2==0).sum()')
+
     def test_billion_and_i32_boundaries(self):
         source = (ROOT/'examples/triangular.ax').read_text()
         fn = compile_fn(parse(source), 'auto')

@@ -3,7 +3,7 @@ import hashlib
 from pathlib import Path
 
 from _interval_fit import main as interval_fit
-from conditions import FLIP, UNKNOWN, scalar_analysis
+from conditions import FLIP, UNKNOWN, scalar_lowering
 
 ARITH = {'+': 'add', '-': 'sub', '*': 'mul'}
 
@@ -21,7 +21,7 @@ def width(domain):
 def emit_scalar(graph, mode, parallel, *, use_profile=None):
     if mode not in ('auto', 'learn') or parallel:
         raise ValueError('native scalar functions require auto or learn mode without --parallel')
-    trees, domains = scalar_analysis(graph)
+    graph, trees, domains = scalar_lowering(graph)
     live = graph.live()
     exact, dynamic = _body(graph, trees, domains, live, fast=False)
     fast = _body(graph, trees, domains, live, fast=True)[0] if dynamic else ''
@@ -53,7 +53,7 @@ def endpoint_body(graph):
     """Share the checked scalar lowering with the in-process endpoint ABI."""
     if not graph.unbounded or graph.arity != 5:
         raise ValueError('expected five int parameters')
-    trees, domains = scalar_analysis(graph)
+    graph, trees, domains = scalar_lowering(graph)
     return _body(graph, trees, domains, graph.live(), fast=True, direct=True)[0]
 
 

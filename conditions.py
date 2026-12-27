@@ -1,6 +1,7 @@
 """Pure integer conditionals. Variables are slots in the enclosing IR node."""
 import operator
 import re
+from dataclasses import replace
 from fractions import Fraction
 from math import ceil, floor
 
@@ -548,16 +549,112 @@ def analyze_scalar_node(i, node, ranges, forms):
             _record_form(i, node.kind, a, b, ranges, forms)
 
 
+def _square_forest(left, right):
+    """Recognize a signed sum of positive multiples of (u-v)^2."""
+    balance = {}
+    edges = []
+    sign = 0
+    for key in sorted(left.keys() | right.keys()):
+        c = left.get(key, 0) - right.get(key, 0)
+        if not c:
+            continue
+        if len(key) != 2:
+            return None
+        a, b = key
+        # Each row of the symmetric coefficient matrix must sum to zero.
+        balance[a] = balance.get(a, 0) + c
+        balance[b] = balance.get(b, 0) + c
+        if a != b:
+            if sign * c > 0:
+                return None
+            sign = 1 if c < 0 else -1
+            edges.append((a, b))
+    if not sign or len(balance) > 8 or any(balance.values()):
+        return None
+
+    # Equalities along a spanning forest imply every omitted cycle edge.
+    groups = {v: v for v in balance}
+    tests = []
+    for a, b in edges:
+        x, y = groups[a], groups[b]
+        if x != y:
+            tests.append((a, b))
+            groups = {v: x if g == y else g for v, g in groups.items()}
+    return sign, tests
+
+
+def _zero_test(node, tree, ranges, forms):
+    if tree[0] != 'if':
+        return None
+    _, i, op, rhs, yes, no = tree
+    if yes[0] == 'if' or no[0] == 'if':
+        return None  # Avoid duplicating nested branches.
+    left = _operand_form(node.inputs[i], ranges, forms)
+    if isinstance(rhs, tuple):
+        right = _operand_form(node.inputs[rhs[1]], ranges, forms)
+    elif rhs == 0 or (rhs == 1 and op == '<'):
+        # Small helpers canonicalize integer <= 0 to < 1.
+        if rhs == 1:
+            op = '<='
+        right = {}
+    else:
+        return None
+    proof = _square_forest(left, right)
+    if not proof:
+        return None
+    sign, tests = proof
+    # The difference is either zero or has the proven strict sign.
+    if OPS[op](0, 0) == OPS[op](sign, 0):
+        return None
+    if not OPS[op](0, 0):
+        yes, no = no, yes
+
+    slots = {}
+
+    def slot(v):
+        return slots.setdefault(v, len(slots))
+
+    def remap(t):
+        if t[0] == 'ref':
+            return ('ref', slot(node.inputs[t[1]]))
+        if t[0] == 'lit':
+            return t
+        return (t[0], remap(t[1]), remap(t[2]))
+
+    result, fallback = remap(yes), remap(no)
+    for a, b in reversed(tests):
+        result = ('if', slot(a), '==', ('ref', slot(b)), result, fallback)
+    return replace(node, inputs=tuple(slots), condition=result)
+
+
 def scalar_analysis(graph):
+    return _scalar_pass(graph, False)[1:]
+
+
+def scalar_lowering(graph):
+    """Rewrite dependencies before liveness, leaving the staged graph intact."""
+    return _scalar_pass(graph, graph.unbounded)
+
+
+def _scalar_pass(graph, lower):
     """Carry joined ranges and bounded polynomial forms across scalar IR nodes."""
     ranges = {0: I32} if graph.scalar else {}
     trees = {}
+    replacements = {}
     forms = {} if any(n.kind == 'if' for n in graph.values) else None
     for i, node in enumerate(graph.values):
         tree = analyze_scalar_node(i, node, ranges, forms)
         if tree is not None:
+            if lower and (new := _zero_test(node, tree, ranges, forms)):
+                replacements[i] = new
+                tree = new.condition
             trees[i] = tree
-    return trees, ranges
+    if replacements:
+        values = list(graph.values)
+        for i, node in replacements.items():
+            values[i] = node
+        graph = replace(graph, values=tuple(values))
+    return graph, trees, ranges
 
 
 def render(node, term, optimize=True, *, input_i32=False, tree=None):

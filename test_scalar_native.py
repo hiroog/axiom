@@ -63,6 +63,14 @@ class NativeScalar(unittest.TestCase):
                 self.assertEqual(failed.stdout, '')
         return code
 
+    def test_zero_sum_of_squared_differences(self):
+        src = ('fn main(x:int,y:int,z:int){let a=x*x+y*y+z*z; '
+               'let b=x*y+y*z+z*x; if a==b {y} else {z}}')
+        cases = list(product((-2**240, 0, 1, 2**240), repeat=3))
+        code = self.run_cases(src, cases)
+        self.assertNotIn('mpz_mul(', code)
+        self.assertNotIn('__builtin_mul_overflow', code)
+
     def test_propagation(self):
         code = self.run_cases((ROOT/'value_ranges.ax').read_text(), list(product(VALUES, repeat=2)),
                               ['[1]', '[1,2,3]', '[1,2]x', '[1,true]', '[0,1]\0'])

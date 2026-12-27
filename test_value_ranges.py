@@ -1,7 +1,8 @@
+import ast
 from itertools import product
 import unittest
 
-from axiom import compile_fn, parse
+from axiom import compile_fn, emit, parse
 from conditions import OPS, UNKNOWN, scalar_analysis
 from test_conditions import comparisons
 
@@ -333,7 +334,9 @@ class MultivariateSquareTests(unittest.TestCase):
         expr = '2*x*x+2*y*y+2*z*z-2*x*y-2*y*z-2*z*x'
         for op, compare in OPS.items():
             g = parse(f'fn main(x:int,y:int,z:int){{let a={expr}; if a{op}0 {{1}} else {{0}}}}')
-            self.assertEqual(comparisons(g), int(op not in ('>=', '<')))
+            self.assertEqual(comparisons(g), 2 if op not in ('>=', '<') else 0)
+            if op not in ('>=', '<'):
+                self.assertEqual(arithmetic_count(g), 0)
             fn = compile_fn(g, 'auto')
             for x, y, z in product((-2**220, -1, 0, 1, 2**220), repeat=3):
                 total = (x-y)**2 + (y-z)**2 + (z-x)**2
@@ -378,3 +381,45 @@ class MultivariateSquareTests(unittest.TestCase):
         k = 2**200
         terms = {(0,0): k, (1,1): k, (2,2): 1, (0,1): 2*k+1}
         self.assertEqual(_difference_range((terms, 0), ({}, 0)), UNKNOWN)
+
+
+def arithmetic_count(g, mode='auto'):
+    tree = ast.parse(emit(g, mode, 1024))
+    main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == 'main')
+    return sum(isinstance(n, ast.BinOp) for n in ast.walk(main))
+
+
+class SquareForestTests(unittest.TestCase):
+    def test_weighted_and_disconnected(self):
+        for expr, count in [('2*(x-y)*(x-y)+3*(y-z)*(y-z)', 2),
+                            ('(x-y)*(x-y)+(z-w)*(z-w)', 2),
+                            ('(x-y)*(x-y)', 1)]:
+            g = parse('fn main(x:int,y:int,z:int,w:int){let a='+expr+
+                      '; if a!=0 {z} else {w}}')
+            self.assertEqual(comparisons(g), count)
+            self.assertEqual(arithmetic_count(g), 0)
+            self.assertGreater(arithmetic_count(g, 'staged'), 0)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-2**260, 0, 1), repeat=4):
+                self.assertEqual(fast(args), ref(args))
+
+    def test_signed_difference_and_shared_value(self):
+        for op in OPS:
+            src = ('fn main(x:int,y:int,z:int){let a=x*y+y*z+z*x; '
+                   'let b=x*x+y*y+z*z; if a'+op+'b {z-x} else {y+x}}')
+            g = parse(src)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-1, 0, 2**200), repeat=3):
+                self.assertEqual(fast(args), ref(args))
+        g = parse('fn main(x:int,y:int){let a=(x-y)*(x-y); if a==0 {x} else {a}}')
+        self.assertGreater(arithmetic_count(g), 0)
+        self.assertEqual(compile_fn(g, 'auto')((2, 7)), 25)
+
+    def test_reject_near_misses(self):
+        for expr in ('x*x-3*x*y+y*y', 'x*x-2*x*y+y*y-1',
+                     '(x-y)*(x-y)-(y-z)*(y-z)', '(x-y)*(x-y)+z'):
+            g = parse('fn main(x:int,y:int,z:int){let a='+expr+'; if a==0 {1} else {0}}')
+            self.assertGreater(arithmetic_count(g), 0)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product(range(-2, 3), repeat=3):
+                self.assertEqual(fast(args), ref(args))

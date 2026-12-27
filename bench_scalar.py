@@ -68,5 +68,28 @@ def benchmark_zero_test(records=10000, repeats=7):
         print(bits, len(batch), round(median(times), 3), sep=',')
 
 
+def benchmark_equal_branch(records=10000, repeats=7):
+    """Measure Python auto with all equal inputs and with one mismatch."""
+    from axiom import compile_fn
+    g = parse('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+              'let total=x*x+y*y+z*z; if d==0 {total} else {0}}')
+    fn = compile_fn(g, 'auto')
+    print('bits,equal,records,median_ms')
+    for bits in (30, 256, 1024):
+        x = 2**bits - 7
+        for equal in (True, False):
+            args = (x, x+0, x+int(not equal))
+            expected = 3*x*x if equal else 0
+            times = []
+            for _ in range(repeats):
+                start = perf_counter()
+                for _ in range(records):
+                    result = fn(args)
+                times.append((perf_counter() - start) * 1000)
+                if result != expected:
+                    raise ValueError('incorrect branch result')
+            print(bits, equal, records, round(median(times), 3), sep=',')
+
+
 if __name__ == '__main__':
     benchmark()

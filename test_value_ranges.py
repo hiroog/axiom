@@ -423,3 +423,36 @@ class SquareForestTests(unittest.TestCase):
             fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
             for args in product(range(-2, 3), repeat=3):
                 self.assertEqual(fast(args), ref(args))
+
+
+class EqualBranchTests(unittest.TestCase):
+    def test_lazy_scaled_square(self):
+        src = ('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+               'let total=x*x+y*y+z*z; if d==0 {total} else {0}}')
+        g = parse(src)
+        self.assertEqual(arithmetic_count(g), 2)
+        main = next(n for n in ast.parse(emit(g, 'auto', 1024)).body
+                    if isinstance(n, ast.FunctionDef) and n.name == 'main')
+        self.assertIsInstance(main.body[0].value.body.body, ast.BinOp)
+        fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+        for args in product((-2**300, -1, 0, 1, 2**300), repeat=3):
+            self.assertEqual(fast(args), ref(args))
+
+    def test_inverted_guard_and_unrelated_component(self):
+        for expr, count in [('y-x', 2), ('y+y', 3), ('y-z', 3), ('y*w', 3)]:
+            src = ('fn main(x:int,y:int,z:int,w:int){let d=(x-y)*(x-y)+(z-w)*(z-w); '
+                   'if d!=0 {x-y} else {'+expr+'}}')
+            g = parse(src)
+            self.assertEqual(arithmetic_count(g), count)
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-3, 0, 2), repeat=4):
+                self.assertEqual(fast(args), ref(args))
+
+    def test_shared_and_fallback(self):
+        for expr in ('x*x+y*y', 'x*x-y*y+7', 'x*x*x+y*y*y', '0-x*x-y*y',
+                     '2147483647*x+y'):
+            g = parse('fn main(x:int,y:int){let d=(x-y)*(x-y); let a='+expr+
+                      '; let b=if d==0 {a} else {x-y}; b+a}')
+            fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for args in product((-2**180, 0, 7), repeat=2):
+                self.assertEqual(fast(args), ref(args))

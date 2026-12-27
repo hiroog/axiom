@@ -2,7 +2,7 @@
 
 ```sh
 echo 'fn double(x: i32)' | python axiom.py signatures -
-python axiom.py signatures functions.ax
+python axiom.py signatures examples/functions.ax
 ```
 
 最初の例では、[字句解析](lexer.md)で得た7個のトークンをまとめて、1つの関数として出力します。標準入力を使うときはファイル名に `-` を指定します。
@@ -30,7 +30,7 @@ python axiom.py signatures functions.ax
 | line / column | fn の位置。行と列は1始まり |
 | body_start / body_end | 開き括弧の後の空白を飛ばした位置と閉じ括弧の位置。0始まりの Unicode コードポイント数。見出し単独では両方 null |
 
-2番目の例は [functions.ax](../functions.ax) の positives、total、doubled、main を定義順に返します。元の文字列を改行変換せずに読み、Python で `source[body_start:body_end]` とすると、コンパイラが式の解析に使う範囲を取得できます。
+2番目の例は [examples/functions.ax](../examples/functions.ax) の positives、total、doubled、main を定義順に返します。元の文字列を改行変換せずに読み、Python で `source[body_start:body_end]` とすると、コンパイラが式の解析に使う範囲を取得できます。
 
 ## エラーの読み方
 
@@ -40,14 +40,14 @@ echo 'fn double(x i32)' | python axiom.py signatures -
 
 `1:13: expected ':', got 'i32'` は、1行13列の i32 の前にコロンが必要という意味です。同名の関数がある場合は、重複した宣言と最初の宣言の位置を表示します。
 
-`signatures` は単独の見出し1つ、または本体付きの関数を1つ以上受け付けます。全ての引数が int なら[複数の引数](endpoint.md)を指定できます。本体の字句エラーと波括弧の対応も調べます。関数の中身や戻り値の型が正しいかを調べるには、完全なソースに対して `python axiom.py check functions.ax` を実行します。
+`signatures` は単独の見出し1つ、または本体付きの関数を1つ以上受け付けます。全ての引数が int なら[複数の引数](endpoint.md)を指定できます。本体の字句エラーと波括弧の対応も調べます。関数の中身や戻り値の型が正しいかを調べるには、完全なソースに対して `python axiom.py check examples/functions.ax` を実行します。
 
 ## コンパイラ内での利用
 
-通常の check、run、build も [signatures.py](../signatures.py) を通ります。字句解析器は見出しと本体の外側の波括弧を渡し、本体の中では入れ子、改行、文字定数、未知の文字を検査します。v0.21 では通常のコンパイル時に[変数と式](expressions.md)のトークンも保持します。生成済みの文字分類器がなくても再ビルドできるよう、再生成用には従来の正規表現を残しました。
+通常の check、run、build も [signatures.py](../src/signatures.py) を通ります。字句解析器は見出しと本体の外側の波括弧を渡し、本体の中では入れ子、改行、文字定数、未知の文字を検査します。v0.21 では通常のコンパイル時に[変数と式](expressions.md)のトークンも保持します。生成済みの文字分類器がなくても再ビルドできるよう、再生成用には従来の正規表現を残しました。
 
 ```sh
-python -m unittest test_signatures test_lexer
+python -m unittest tests.test_signatures tests.test_lexer
 python bootstrap.py --check
 ```
 

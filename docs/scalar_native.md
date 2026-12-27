@@ -3,8 +3,8 @@
 Linux で long が64ビットの環境を対象にしています。GCC または Clang の桁あふれ検出組み込み関数を使える C11 コンパイラと GMP の開発用ヘッダーおよびライブラリが必要です。Debian 系のパッケージ名は libgmp-dev です。配列の集約処理には従来どおり GMP は不要です。
 
 ```sh
-python axiom.py check value_ranges.ax --ir
-python axiom.py build value_ranges.ax --target native -o score
+python axiom.py check examples/value_ranges.ax --ir
+python axiom.py build examples/value_ranges.ax --target native -o score
 echo '[98,99]' | ./score
 printf '[98,99]\n[99,100]\n' | ./score --stream
 ```
@@ -12,32 +12,32 @@ printf '[98,99]\n[99,100]\n' | ./score --stream
 1回目は197、ストリームでは197と0が出ます。引数が1つなら JSON 整数、複数なら宣言順の整数配列を渡します。入力が i32 の場合は範囲を検査します。C を直接確認するには以下を実行します。
 
 ```sh
-python axiom.py build value_ranges.ax --target c > score.c
+python axiom.py build examples/value_ranges.ax --target c > score.c
 cc -std=c11 -O3 score.c -lgmp -o score_c
 ```
 
 ## 表現の選び方
 
-[値域解析](conditions.md#値域の伝播)で得た各値の両端を、[Axiom 製の区間判定](../interval_fit.ax)で32ビット、64ビットの順に調べます。両端が収まる最小の型を使い、証明できない値には GMP の mpz_t を使います。
+[値域解析](conditions.md#値域の伝播)で得た各値の両端を、[Axiom 製の区間判定](../bootstrap/interval_fit.ax)で32ビット、64ビットの順に調べます。両端が収まる最小の型を使い、証明できない値には GMP の mpz_t を使います。
 
-- [value_ranges.ax](../value_ranges.ax) の入力は任意精度です。条件を通った値を取り出す時点で x は0〜98に収まります。以降の乗算と加算は int32_t で実行できます。
+- [examples/value_ranges.ax](../examples/value_ranges.ax) の入力は任意精度です。条件を通った値を取り出す時点で x は0〜98に収まります。以降の乗算と加算は int32_t で実行できます。
 - i32 の二乗は演算前に両辺を int64_t に広げます。演算の幅は両オペランドと結果のうち最も広い型です。
 - 任意精度の値に0を掛ける場合、結果は0とわかっても入力を切り詰めません。後述の64ビット試行に失敗したときは GMP で計算してから結果を取り出します。分岐では選んだ枝だけを実行します。
 
 対象は auto と learn のスカラー入力（int 引数1個以上、または i32 引数1個）で、整数定数、let、展開済みの関数、比較、if、加減乗算に対応します。range 集約、並列化はこの経路では扱いません。Python 版の多項式簡約はこの経路には適用しません。GMP での入出力や型変換にも費用がかかるため、実行時間の改善は個別に測定する必要があります。
 
-`python -m unittest test_scalar_native` で境界値や不正入力を確認できます。cc または GMP がない環境では実行ファイルを使うテストをスキップします。
+`python -m unittest tests.test_scalar_native` で境界値や不正入力を確認できます。cc または GMP がない環境では実行ファイルを使うテストをスキップします。
 
 ## 実行時の整数幅選択
 
 v0.37 で、静的な解析では GMP 演算が残る関数にもう1つの実行経路を追加しました。入力の読み取りには従来通り GMP を使います。計算に必要な引数が符号付き64ビットに入るかを確認し、証明できない加減乗算には `__builtin_*_overflow` を使います。静的に証明済みの演算にはこの検査を追加しません。
 
 ```sh
-python axiom.py build exact.ax --target native --mode learn -o adaptive
+python axiom.py build examples/exact.ax --target native --mode learn -o adaptive
 printf '3\n9223372036854775807\n-9223372036854775809\n' | ./adaptive --stream --stats
 ```
 
-[exact.ax](../exact.ax) は連続する整数の二乗の差を求めます。出力は順に 7、18446744073709551615、-18446744073709551617 です。標準エラーに `i64=1 wide=1 overflow=1 skipped=0` と表示されます。
+[examples/exact.ax](../examples/exact.ax) は連続する整数の二乗の差を求めます。出力は順に 7、18446744073709551615、-18446744073709551617 です。標準エラーに `i64=1 wide=1 overflow=1 skipped=0` と表示されます。
 
 - i64 は試行が成功した件数です。成功するまで出力しません。
 - wide は必要な引数が範囲を超えた件数、overflow は途中の計算が収まらなかった件数です。どちらの場合も元の入力から、そのレコード全体を従来の正確な経路で再実行します。
@@ -65,7 +65,7 @@ python -c 'for n in [3, 2**62, 10**60, 3]: print((str(n)+"\n")*10000, end="")' |
 v0.39 では64ビット試行のあるスカラー版 learn の実行ファイルに `--profile PATH` を指定できます。省略時はファイルを読み書きしません。auto と、計測対象がない関数では指定できません。
 
 ```sh
-python axiom.py build exact.ax --target native --mode learn -o remember
+python axiom.py build examples/exact.ax --target native --mode learn -o remember
 python -c 'print("3\n"*8, end="")' | ./remember --stream --stats --profile run.axprof
 python -c 'print("4\n"*10, end="")' | ./remember --stream --stats --profile run.axprof
 echo 5 | ./remember --stats --profile run.axprof
@@ -83,21 +83,21 @@ echo 5 | ./remember --stats --profile run.axprof
 v0.40 の `--use-profile` はビルド時に指定する読み取り専用のオプションです。v0.39 のスカラー版 learn が同じ生成コードと環境で保存した履歴も利用できます。Linux の64ビット long を持つ環境で使用します。
 
 ```sh
-python axiom.py build feedback.ax --target native --mode learn -o trainer
+python axiom.py build examples/feedback.ax --target native --mode learn -o trainer
 python -c 'print("3\n"*256+"4611686018427387904\n"*256, end="")' | ./trainer --stream --stats --profile score.axprof > /dev/null
-python axiom.py build feedback.ax --target c --use-profile score.axprof | grep 'profile:'
-python axiom.py build feedback.ax --target native --use-profile score.axprof -o tuned
+python axiom.py build examples/feedback.ax --target c --use-profile score.axprof | grep 'profile:'
+python axiom.py build examples/feedback.ax --target native --use-profile score.axprof -o tuned
 printf '3\n-15\n' | ./tuned --stream --stats
 ```
 
-[例題](../feedback.ax) の答えは (n + 15)² です。最後の出力は324と0です。生成した C のコメントが `small=try large=exact` なら全引数が符号付き32ビットに収まるときは64ビットを試し、1つでも超えれば最初から正確な経路を使います。後者は64ビットを超える入力も含み、統計では skipped に数えます。選択は計測ごとに変わります。
+[例題](../examples/feedback.ax) の答えは (n + 15)² です。最後の出力は324と0です。生成した C のコメントが `small=try large=exact` なら全引数が符号付き32ビットに収まるときは64ビットを試し、1つでも超えれば最初から正確な経路を使います。後者は64ビットを超える入力も含み、統計では skipped に数えます。選択は計測ごとに変わります。
 
 - 直近の完了した計測で決めた経路を区分ごとに固定します。完了していない区分は auto と表示し、64ビットを試します。両区分が同じ経路なら入力サイズを分類する処理も省きます。
 - どちらの区分も18件の計測を完了していない場合はビルドを止めます。さらに同じ履歴で学習してから再実行してください。破損や生成コードの不一致もエラーになります。
 - 対象は直列のスカラー版 auto で `--target c` または `--target native` を指定した場合です。履歴は実行経路の選択だけに使います。桁あふれ検出、任意精度での再計算、入力の検査は引き続き有効です。
 - 完成した実行ファイルは再計測や履歴の読み書きを行いません。入力傾向が変わったら学習版で計測を続け、もう一度ビルドします。選択を固定した効果は入力と実行環境によって異なります。
 
-### feedback.ax の測定例
+### examples/feedback.ax の測定例
 
 Linux、GCC 14.2.0、-O3 で、3、2 の62乗、−15、−2 の61乗を順に25,000組、計10万行渡しました。起動とファイル入出力を含め、実行順を交替し、最初の1回を除く9回の結果を記録しました。全出力を (n + 15)² と照合しています。単位はミリ秒です。
 
@@ -111,7 +111,7 @@ Linux、GCC 14.2.0、-O3 で、3、2 の62乗、−15、−2 の61乗を順に25
 
 ## 計測例
 
-`python bench_scalar.py` で exact.ax のネイティブ版を比較できます。exact は同じ生成コードで64ビット試行を無効にした対照です。各ケース10万行、起動とファイル入出力を含む7回の中央値です。最初の1回は除外し、毎回出力全体を 2n + 1 と照合します。混合ケースでは 12345、2 の62乗、10 の60乗、42 を繰り返します。
+`python -m benchmarks.bench_scalar` で examples/exact.ax のネイティブ版を比較できます。exact は同じ生成コードで64ビット試行を無効にした対照です。各ケース10万行、起動とファイル入出力を含む7回の中央値です。最初の1回は除外し、毎回出力全体を 2n + 1 と照合します。混合ケースでは 12345、2 の62乗、10 の60乗、42 を繰り返します。
 
 Linux、GCC 14.2.0、-O3 での一例です。単位はミリ秒です。
 

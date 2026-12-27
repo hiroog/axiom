@@ -1,11 +1,11 @@
 # v0.24　計算後の条件から入力を絞り込む
 
 ```sh
-python axiom.py check inverse.ax --ir
-echo '[-2147483648,-1,0,0,1,2147483647]' | python axiom.py run inverse.ax
+python axiom.py check examples/inverse.ax --ir
+echo '[-2147483648,-1,0,0,1,2147483647]' | python axiom.py run examples/inverse.ax
 ```
 
-[inverse.ax](../inverse.ax) は10万倍を2回適用し、結果が0以上100未満の要素に1を加えて合計します。条件を満たす整数入力は0だけです。この入力例には0が2つあるため、答えは2です。
+[examples/inverse.ax](../examples/inverse.ax) は10万倍を2回適用し、結果が0以上100未満の要素に1を加えて合計します。条件を満たす整数入力は0だけです。この入力例には0が2つあるため、答えは2です。
 
 `check --ir` の先頭に元の演算が並び、変換があると `input filter: x >= 0 and x < 1` のように逆算結果が表示されます。続く native i64 の stage 番号は変換後の順番です。[前向きの解析](bounds.md) が入力を [0, 0] に絞り込めるので、途中の乗算も安全だと分かります。
 
@@ -20,6 +20,6 @@ echo '[-2147483648,-1,0,0,1,2147483647]' | python axiom.py run inverse.ax
 
 ## 逐次実行の測定例
 
-v0.23 と v0.24 の native.kernel に同じ inverse.ax を渡し、parallel=False で生成しました。GCC 14.2.0、-O3 -fopenmp -shared -fPIC。400万件の入力は0始まりで i % 257 − 128 とし、各回の出力が0の個数と一致することを確認しました。
+v0.23 と v0.24 の native.kernel に同じ examples/inverse.ax を渡し、parallel=False で生成しました。GCC 14.2.0、-O3 -fopenmp -shared -fPIC。400万件の入力は0始まりで i % 257 − 128 とし、各回の出力が0の個数と一致することを確認しました。
 
 各20回の平均を実行順を交互に入れ替えて12組測定した中央値は、旧版が5.48 ms、新版が0.86 ms でした。ctypes 呼び出しを含み、ビルド、入力準備、JSON 入出力は除いています。約257件に1件だけ通る例で、条件やCPUによって効果は変わります。

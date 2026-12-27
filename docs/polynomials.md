@@ -1,13 +1,13 @@
 # v0.11　多項式の和をコンパイル時に導く
 
-[二乗和](../squares.ax) と [重み付き合計](../polynomial.ax) は同じ導出器を使う。対応先はPython版の整数範囲。入力値が分かる前に式を導き、実行時には整数の加算、乗算、割り切れる除算、空範囲の判定だけで計算する。
+[二乗和](../examples/squares.ax) と [重み付き合計](../examples/polynomial.ax) は同じ導出器を使う。対応先はPython版の整数範囲。入力値が分かる前に式を導き、実行時には整数の加算、乗算、割り切れる除算、空範囲の判定だけで計算する。
 
 ```sh
-python axiom.py check squares.ax --ir
-echo 10 | python axiom.py run squares.ax
-echo 10 | python axiom.py run polynomial.ax
-python axiom.py build squares.ax
-python axiom.py bench squares.ax
+python axiom.py check examples/squares.ax --ir
+echo 10 | python axiom.py run examples/squares.ax
+echo 10 | python axiom.py run examples/polynomial.ax
+python axiom.py build examples/squares.ax
+python axiom.py bench examples/squares.ax
 ```
 
 実行結果は順に385と1315。check の出力で `^` は指数を表す表示記号。ソースでは `x*x` のように書く。
@@ -40,7 +40,7 @@ Python 3.12.16、n = 1,000,000。実行結果の一致を確認後に5組の中�
 
 | 式 | 逐次版 | 数式版 |
 | --- | ---: | ---: |
-| [x²](../squares_results.csv) | 48.02 ms | 0.272 µs |
-| [3x² + 2x + 5](../polynomial_results.csv) | 100.92 ms | 0.294 µs |
+| [x²](../benchmarks/results/squares_results.csv) | 48.02 ms | 0.272 µs |
+| [3x² + 2x + 5](../benchmarks/results/polynomial_results.csv) | 100.92 ms | 0.294 µs |
 
 10億までの二乗和は数式版で実行し、既知の公式による値と照合した。10億回の逐次計算は計測していない。

@@ -1,6 +1,6 @@
 # v0.4　型推論と副作用の検査
 
-`python axiom.py check trace.ax` は標準入力を読まずに、型と副作用、実行方式を表示する。実行もベンチマークも行わない。
+`python axiom.py check examples/trace.ax` は標準入力を読まずに、型と副作用、実行方式を表示する。実行もベンチマークも行わない。
 
 ## 型の規則
 
@@ -18,10 +18,10 @@
 
 ## 順序を保つ理由
 
-[trace.ax](../trace.ax) の入力を `[1,2,3]` としたとき、次の結果になる。
+[examples/trace.ax](../examples/trace.ax) の入力を `[1,2,3]` としたとき、次の結果になる。
 
 ```sh
-echo "[1,2,3]" | python axiom.py run trace.ax
+echo "[1,2,3]" | python axiom.py run examples/trace.ax
 ```
 
 - 標準出力は合計の `12`。JSONとして後段の処理に渡せる。

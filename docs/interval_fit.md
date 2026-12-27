@@ -1,9 +1,9 @@
 # v0.33　Axiom が整数の範囲を判定する
 
-[interval_fit.ax](../interval_fit.ax) は演算結果の範囲 [lo, hi] と許容範囲 [minimum, maximum] を比較します。両端を含みます。例えば許容範囲を −8〜7 にすると、次の4行の答えは順に 0、1、2、3 です。
+[bootstrap/interval_fit.ax](../bootstrap/interval_fit.ax) は演算結果の範囲 [lo, hi] と許容範囲 [minimum, maximum] を比較します。両端を含みます。例えば許容範囲を −8〜7 にすると、次の4行の答えは順に 0、1、2、3 です。
 
 ```sh
-printf '[-3,7,-8,7]\n[-9,7,-8,7]\n[8,9,-8,7]\n[7,6,-8,7]\n' | python axiom.py run interval_fit.ax --stream
+printf '[-3,7,-8,7]\n[-9,7,-8,7]\n[8,9,-8,7]\n[7,6,-8,7]\n' | python axiom.py run bootstrap/interval_fit.ax --stream
 python bootstrap.py --check
 ```
 

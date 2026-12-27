@@ -7,13 +7,13 @@ Axiom 0.14 の実験です。v0.15 以降の[探索上限と保存形式の変�
 リポジトリのルートで、まだ存在しない規則ファイル名を使って順番に実行します。
 
 ```sh
-python axiom.py check triangular.ax --mode discover --rules lesson.axiom-rules.json
-python axiom.py check squares.ax --mode discover --rules lesson.axiom-rules.json
-python axiom.py check weighted.ax --mode discover --rules lesson.axiom-rules.json
-python axiom.py check weighted.ax --mode discover --rules lesson.axiom-rules.json
+python axiom.py check examples/triangular.ax --mode discover --rules lesson.axiom-rules.json
+python axiom.py check examples/squares.ax --mode discover --rules lesson.axiom-rules.json
+python axiom.py check examples/weighted.ax --mode discover --rules lesson.axiom-rules.json
+python axiom.py check examples/weighted.ax --mode discover --rules lesson.axiom-rules.json
 ```
 
-最初の2回で、1から n までの数を足す式 B と、それぞれを二乗して足す式 A を保存します。3回目の [weighted.ax](../weighted.ax) は各項が 2x + 3x² です。ここで初めて、次のように表示されます。
+最初の2回で、1から n までの数を足す式 B と、それぞれを二乗して足す式 A を保存します。3回目の [examples/weighted.ax](../examples/weighted.ax) は各項が 2x + 3x² です。ここで初めて、次のように表示されます。
 
 ```text
 [1, 2147483648) samples from 1: [5, 21]
@@ -44,7 +44,7 @@ A を何倍、B を何倍すれば右端の値になるでしょうか。1行目
 
 ## 測定結果
 
-`python bench_generalization.py` で、解析済みの weighted.ax から Python 関数を生成します。Python 3.12.16 で各101回の中央値を3回測った範囲です。初回の一般化は毎回同じ2例を保存した状態から始め、ファイルの読み込みと結果の保存を含めます。準備時間は除きます。
+`python -m benchmarks.bench_generalization` で、解析済みの examples/weighted.ax から Python 関数を生成します。Python 3.12.16 で各101回の中央値を3回測った範囲です。初回の一般化は毎回同じ2例を保存した状態から始め、ファイルの読み込みと結果の保存を含めます。準備時間は除きます。
 
 | 方法 | サンプル数 | コンパイル時間 |
 | --- | ---: | ---: |

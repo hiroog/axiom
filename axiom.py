@@ -8,15 +8,15 @@ import statistics
 import sys
 import time
 
-from frontend import Graph, Reduction, explain, parse, parse_ir
-from fusion import lower
-from python_runtime import decimal_integer, decode_integer, encode_result, process, validate
+from src.frontend import Graph, Reduction, explain, parse, parse_ir
+from src.fusion import lower
+from src.python_runtime import decimal_integer, decode_integer, encode_result, process, validate
 
 
 @cache
 def runtime_parts():
     """Read the standalone driver once, independent of the compiled program."""
-    source = Path(__file__).with_name('python_runtime.py').read_text(encoding='utf-8')
+    source = Path(__file__).parent.joinpath('src', 'python_runtime.py').read_text(encoding='utf-8')
     prefix, suffix = source.split('# AXIOM_BODY')
     return prefix, suffix
 
@@ -37,7 +37,7 @@ def emit_selection(k, mode, threshold):
     if mode not in (*bodies, 'learn'):
         raise ValueError('sort().take() supports auto, sort, heap or learn')
     if mode == 'learn':
-        runtime = Path(__file__).with_name('online.py').read_text(encoding='utf-8')
+        runtime = Path(__file__).parent.joinpath('src', 'online.py').read_text(encoding='utf-8')
         impl = runtime + '\nmain = Learner(K, LIMIT)'
     else:
         impl = 'from heapq import nsmallest\n\ndef main(data):\n    ' + bodies[mode]
@@ -54,7 +54,7 @@ def lower_python(k, mode, threshold, *, rules=None):
     if unbounded and mode == 'discover':
         raise ValueError('discover requires an i32 range function')
     if scalar or unbounded:
-        from ranges import lower_range
+        from src.ranges import lower_range
         if mode == 'discover':
             result = discover_plan(k, rules=rules)
             impl = result.emit() if result.pieces else lower_range(k, 'auto')
@@ -95,7 +95,7 @@ def compile_fn(k, mode, threshold=1024, *, rules=None):
 
 
 def discover_plan(graph, *, rules=None):
-    from discovery import discover
+    from src.discovery import discover
     if not isinstance(graph, Graph) or not graph.scalar:
         raise ValueError('discovery requires an i32 range function')
     # Bound sample time independently of the lengths of the input ranges.
@@ -109,7 +109,7 @@ def discover_plan(graph, *, rules=None):
 
     if rules is None:
         return discover(graph, sample)
-    from rulebook import read_book, remember
+    from src.rulebook import read_book, remember
     saved, history = read_book(rules)
     result = discover(graph, sample, saved, history=history)
     if result.pieces:
@@ -165,8 +165,8 @@ def cli():
                 or any(v is not None for v in (args.rules, args.profile, args.text_file))):
             p.error(f'{args.action} accepts only a source path or - for stdin')
         from dataclasses import asdict
-        from lexer import tokenize
-        from signatures import signatures
+        from src.lexer import tokenize
+        from src.signatures import signatures
         try:
             source = (sys.stdin.buffer.read().decode('utf-8') if str(args.source) == '-' else
                       args.source.read_bytes().decode('utf-8'))
@@ -222,11 +222,11 @@ def cli():
             summary = explain(k, args.mode)
             derived = []
             if graph.scalar:
-                from ranges import explain_range
+                from src.ranges import explain_range
                 derived = explain_range(graph)
             if graph.unbounded and args.ir and args.mode == 'auto':
-                from ranges import exact_affine
-                from polynomial import display
+                from src.ranges import exact_affine
+                from src.polynomial import display
                 formula = exact_affine(graph)
                 if formula is not None:
                     derived = ['exact result: ' + display(formula, 'input')]
@@ -236,16 +236,16 @@ def cli():
                     for formula in derived:
                         print(formula)
                     if isinstance(k, Graph):
-                        from segments import combine_sums
+                        from src.segments import combine_sums
                         if combined := combine_sums(k):
                             print(*combined.explain(), sep='\n')
                     if isinstance(k, Reduction) and k.strategy('auto') == 'fused':
-                        from bounds import Fact, analyze_bounds, count_decision, explain_bounds
-                        from pushdown import explain_pushdown, pushdown
+                        from src.bounds import Fact, analyze_bounds, count_decision, explain_bounds
+                        from src.pushdown import explain_pushdown, pushdown
                         optimized = pushdown(k)
                         if optimized != k:
                             print(explain_pushdown(optimized))
-                        from aggregate import affine_sum
+                        from src.aggregate import affine_sum
                         proof = analyze_bounds(optimized)
                         choice, facts, count = count_decision(optimized, proof)
                         names = ', '.join(Fact(f).name.lower() for f in facts)
@@ -264,7 +264,7 @@ def cli():
             if args.target == 'python':
                 print(emit(k, args.mode, args.threshold, rules=args.rules))
             else:
-                from native import build_native, emit_c
+                from src.native import build_native, emit_c
                 code = emit_c(k, args.mode, parallel=args.parallel, use_profile=args.use_profile)
                 if args.target == 'c':
                     print(code, end='')
@@ -276,12 +276,12 @@ def cli():
             if graph.text:
                 p.error('bench does not support str input')
             if isinstance(k, Graph) and k.scalar:
-                from ranges import benchmark
+                from src.ranges import benchmark
                 benchmark(k, compile_fn)
             elif isinstance(k, (Graph, Reduction)):
                 if k.strategy('auto') != 'fused':
                     p.error('bench requires a fusible reduction without !io')
-                from bench_fusion import benchmark
+                from benchmarks.bench_fusion import benchmark
                 benchmark(k, compile_fn)
             else:
                 bench(k)

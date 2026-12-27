@@ -2,7 +2,7 @@
 
 ```sh
 echo 'fn double(x: i32)' | python axiom.py tokens -
-python axiom.py tokens lexer.ax
+python axiom.py tokens bootstrap/lexer.ax
 ```
 
 `tokens` は UTF-8 のソースを読み、JSON 配列を返します。`-` は標準入力を表します。式の断片や関数の見出しだけでも試せます。
@@ -31,7 +31,7 @@ python axiom.py tokens lexer.ax
 
 ## コンパイラのどこで使うか
 
-[lexer.ax](../lexer.ax) には文字をその他・数字・名前の先頭・空白・引用符の5種類に分ける処理を書きました。Axiom から生成した [_lexer.py](../_lexer.py) で ASCII 128文字の分類表を作ります。v0.30 では[記号の分類と算術演算の優先順位](bootstrap.md)も Axiom で定義し、通常の条件式の内部をトークン列から読みます。識別子や2文字の演算子をまとめ、文字定数を読み、位置を追跡するのは [lexer.py](../lexer.py) です。
+[bootstrap/lexer.ax](../bootstrap/lexer.ax) には文字をその他・数字・名前の先頭・空白・引用符の5種類に分ける処理を書きました。Axiom から生成した [_lexer.py](../src/_lexer.py) で ASCII 128文字の分類表を作ります。v0.30 では[記号の分類と算術演算の優先順位](bootstrap.md)も Axiom で定義し、通常の条件式の内部をトークン列から読みます。識別子や2文字の演算子をまとめ、文字定数を読み、位置を追跡するのは [lexer.py](../src/lexer.py) です。
 
 通常のコンパイルでもこの字句解析器で関数の波括弧を探します。例えば `if c == '}' { 1 } else { 0 }` の最初の閉じ括弧は文字定数の一部です。v0.20 からは[関数の見出し](signatures.md)と本体の外側の波括弧をトークンとして構文解析器に渡します。v0.21 からは通常のコンパイルで[関数本体の変数と式](expressions.md)にもトークンを使います。
 
@@ -40,9 +40,9 @@ python axiom.py tokens lexer.ax
 ```sh
 python bootstrap.py
 python bootstrap.py --check
-python -m unittest test_lexer
+python -m unittest tests.test_lexer
 ```
 
-再生成時は最初の解析器を使い、生成済みの分類器がない環境でもビルドできます。テストでは生成ファイルのないディレクトリでの再生成、通常版との中間表現の一致、独立した正規表現によるトークン列と位置の照合を行います。v0.19 のサンプル19本で計976トークンが一致し、このうち lexer.ax は102個でした。
+再生成時は最初の解析器を使い、生成済みの分類器がない環境でもビルドできます。テストでは生成ファイルのないディレクトリでの再生成、通常版との中間表現の一致、独立した正規表現によるトークン列と位置の照合を行います。v0.19 のサンプル19本で計976トークンが一致し、このうち bootstrap/lexer.ax は102個でした。
 
 Python 3.12.16 で読み込み済みの19本をまとめて解析すると、再生成用の従来方式が約0.75 ms、通常版が約1.40 ms でした。各50回の平均を5組測った中央値です。この測定は v0.19 のものです。v0.20 との比較は[見出しの解析](signatures.md)に記載しています。

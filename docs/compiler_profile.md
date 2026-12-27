@@ -3,9 +3,9 @@
 [profile_compiler.py](../profile_compiler.py) は Python 版 auto のコンパイルを5つの工程に分け、プログラムごとに最も時間を使った工程を表示します。コンパイルしたプログラム自体は実行しません。
 
 ```sh
-python profile_compiler.py search_budget.ax count_policy.ax endpoint.ax
-python profile_compiler.py --repeat 15 *.ax
-python profile_compiler.py --json --repeat 15 *.ax
+python profile_compiler.py bootstrap/search_budget.ax bootstrap/count_policy.ax bootstrap/endpoint.ax
+python profile_compiler.py --repeat 15 examples/*.ax bootstrap/*.ax
+python profile_compiler.py --json --repeat 15 examples/*.ax bootstrap/*.ax
 ```
 
 | 表示 | 測定する処理 |
@@ -22,7 +22,7 @@ python profile_compiler.py --json --repeat 15 *.ax
 
 ## v0.43 の改善
 
-旧版では1つのプログラムを生成するたびに、入出力や整数変換に使う5関数のソースを inspect.getsource で取り出していました。現在は [python_runtime.py](../python_runtime.py) を共通の実装として使い、生成時には関数本体を挿入する前後の文字列だけをキャッシュします。生成された Python ファイルは引き続き単独で動きます。
+旧版では1つのプログラムを生成するたびに、入出力や整数変換に使う5関数のソースを inspect.getsource で取り出していました。現在は [python_runtime.py](../src/python_runtime.py) を共通の実装として使い、生成時には関数本体を挿入する前後の文字列だけをキャッシュします。生成された Python ファイルは引き続き単独で動きます。
 
 ### 測定例
 
@@ -33,7 +33,7 @@ Linux、CPython 3.12.16 での測定です。変更前の処理を5工程に分�
 | 条件 | v0.42 中央値（最小〜最大） | v0.43 中央値（最小〜最大） |
 |---|---:|---:|
 | 同じプロセスで35本をまとめて生成 | 39.21（26.61〜60.92） | 11.27（7.44〜71.55） |
-| 起動を含む search_budget.ax 1本の build | 109.38（83.40〜132.39） | 116.59（86.44〜154.91） |
+| 起動を含む bootstrap/search_budget.ax 1本の build | 109.38（83.40〜132.39） | 116.59（86.44〜154.91） |
 
 前者は各版で12プロセスを起動し、読み込み済みの35本をファイル名順に parse_ir、optimize、emit へ渡しました。各プロセスで最初の1周を除いた5周、計60周を計測しました。後者は標準出力を破棄して各版12回測定しました。まとめて生成する場合には短縮が見られましたが、1本ごとに起動する場合はばらつきが大きく、改善は確認できませんでした。
 
@@ -42,8 +42,8 @@ Linux、CPython 3.12.16 での測定です。変更前の処理を5工程に分�
 ## 字句解析と宣言の分離計測
 
 ```sh
-python profile_compiler.py --split-declarations --repeat 25 *.ax
-python profile_compiler.py --split-declarations --json endpoint.ax count_policy.ax
+python profile_compiler.py --split-declarations --repeat 25 examples/*.ax bootstrap/*.ax
+python profile_compiler.py --split-declarations --json bootstrap/endpoint.ax bootstrap/count_policy.ax
 ```
 
 v0.44 の `--split-declarations` では declarations を次の2工程に分けます。
@@ -86,7 +86,7 @@ fn main(n:int){
 
 ### 測定例
 
-`python bench_bodies.py` は関数宣言を読み終えた段階からの本体解析と、読み込み済みソースから Python 版 auto のコード生成までを別々に測ります。毎回、生成したコードを最初の結果と照合します。既定は15周です。
+`python -m benchmarks.bench_bodies` は関数宣言を読み終えた段階からの本体解析と、読み込み済みソースから Python 版 auto のコード生成までを別々に測ります。毎回、生成したコードを最初の結果と照合します。既定は15周です。
 
 Linux、CPython 3.12.16 で実行順を交互に変え、各版8回起動しました。各プロセスで同じ計測関数を7周実行し、各回の中央値をさらに8回分で比較しました。単位はミリ秒です。
 

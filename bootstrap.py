@@ -8,18 +8,18 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from bounds import Choice, Fact, Fit
-from frontend import parse_ir
-from ranges import lower_range
-from fusion import lower
+from src.bounds import Choice, Fact, Fit
+from src.frontend import parse_ir
+from src.ranges import lower_range
+from src.fusion import lower
 
 ROOT = Path(__file__).resolve().parent
-OUTPUT = ROOT / '_search_budget.py'
-LEXER = ROOT / '_lexer.py'
-SYMBOLS = ROOT / '_symbols.py'
-INTERVAL = ROOT / '_interval_fit.py'
-ENDPOINT = ROOT / '_endpoint.py'
-POLICY = ROOT / '_count_policy.py'
+OUTPUT = ROOT / 'src' / '_search_budget.py'
+LEXER = ROOT / 'src' / '_lexer.py'
+SYMBOLS = ROOT / 'src' / '_symbols.py'
+INTERVAL = ROOT / 'src' / '_interval_fit.py'
+ENDPOINT = ROOT / 'src' / '_endpoint.py'
+POLICY = ROOT / 'src' / '_count_policy.py'
 COMPONENTS = ((LEXER, 'lexer.ax'), (SYMBOLS, 'symbols.ax'),
               (ENDPOINT, 'endpoint.ax'), (INTERVAL, 'interval_fit.ax'),
               (POLICY, 'count_policy.ax'), (OUTPUT, 'search_budget.ax'))
@@ -116,7 +116,7 @@ def verify_policy(rule):
 
 
 def compile_component(name, seed, *, endpoint=None):
-    source = (ROOT / name).read_text(encoding='utf-8')
+    source = (ROOT / 'bootstrap' / name).read_text(encoding='utf-8')
     graph = parse_ir(source, bootstrap=seed)
     if graph.scalar or graph.unbounded:
         body = lower_range(graph, 'auto')
@@ -136,10 +136,10 @@ def generate_lexer():
 
 def check_second_build(folder):
     # This process imports only the newly built tables, never stale installed copies.
-    from _interval_fit import main as fit
-    from _endpoint import main as endpoint
-    from _count_policy import main as count_rule
-    from lexer import classes, symbols
+    from src._interval_fit import main as fit
+    from src._endpoint import main as endpoint
+    from src._count_policy import main as count_rule
+    from src.lexer import classes, symbols
     verify_fit(fit)
     verify_endpoints(endpoint)
     verify_policy(count_rule)
@@ -163,7 +163,9 @@ def build():
         # A fresh interpreter avoids both module and classifier caches.
         check = '''import sys
 from pathlib import Path
-sys.path[:0] = sys.argv[1:3]
+sys.path.insert(0, sys.argv[2])
+import src
+src.__path__.insert(0, sys.argv[1])
 from bootstrap import check_second_build
 try:
     check_second_build(Path(sys.argv[1]))

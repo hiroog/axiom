@@ -1,12 +1,12 @@
 # v0.25　合計を件数から求める
 
 ```sh
-python axiom.py check inverse.ax --ir
-python axiom.py build inverse.ax
-echo '[-2147483648,0,1,0,2147483647]' | python axiom.py run inverse.ax
+python axiom.py check examples/inverse.ax --ir
+python axiom.py build examples/inverse.ax
+echo '[-2147483648,0,1,0,2147483647]' | python axiom.py run examples/inverse.ax
 ```
 
-[inverse.ax](../inverse.ax) は入力を100億倍し、結果が0以上100未満なら1を足して合計します。[条件の逆算](pushdown.md) で残る整数が0だけだと分かり、[前向きの値域解析](bounds.md) で各項の値が1に確定します。`check --ir` は `constant contribution: count(x == 0)` と表示します。Python の集計は `return data.count(0)` になり、上の入力なら2を返します。
+[examples/inverse.ax](../examples/inverse.ax) は入力を100億倍し、結果が0以上100未満なら1を足して合計します。[条件の逆算](pushdown.md) で残る整数が0だけだと分かり、[前向きの値域解析](bounds.md) で各項の値が1に確定します。`check --ir` は `constant contribution: count(x == 0)` と表示します。Python の集計は `return data.count(0)` になり、上の入力なら2を返します。
 
 | 証明できた条件 | 計算方法 |
 | --- | --- |
@@ -23,7 +23,7 @@ echo '[-2147483648,0,1,0,2147483647]' | python axiom.py run inverse.ax
 
 C 版は並列実行や学習でも件数を合算してから重みを一度だけ掛けます。最終積があふれたときは生成した実行ファイルが元の処理を多倍長で再計算します。集計ループが消えた場合、学習モードでも実行方式の探索はしません。
 
-## inverse.ax の測定例
+## examples/inverse.ax の測定例
 
 入力は0始まりの i に対して i % 257 − 128 です。順番を交互に入れ替え、各回を0の個数と照合しました。集計のみの時間で、コンパイル・入力準備・JSON 入出力を除きます。
 

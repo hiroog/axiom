@@ -2,26 +2,26 @@
 
 ```sh
 python bootstrap.py --check
-python axiom.py check search_budget.ax --ir
-echo '[1,0,1,0]' | python axiom.py run search_budget.ax
+python axiom.py check bootstrap/search_budget.ax --ir
+echo '[1,0,1,0]' | python axiom.py run bootstrap/search_budget.ax
 ```
 
 最初のコマンドは生成ファイルを書き換えずに検証します。最後の例は成功2回と失敗2回なので、探索の上限は 7 + 1 + 7 + 1 = 16 組です。
 
 | Axiom ソース | 生成物 | 通常のコンパイルで使う処理 |
 | --- | --- | --- |
-| [lexer.ax](../lexer.ax) | [_lexer.py](../_lexer.py) | 数字・識別子の先頭・空白・引用符などを分類する |
-| [symbols.ax](../symbols.ax) | [_symbols.py](../_symbols.py) | 単一記号を分類し、算術演算の優先順位を決める |
-| [endpoint.ax](../endpoint.ax) | [_endpoint.py](../_endpoint.py) | [演算後の下限と上限](endpoint.md)を求める |
-| [interval_fit.ax](../interval_fit.ax) | [_interval_fit.py](../_interval_fit.py) | [値域が許容範囲に収まるか](interval_fit.md)を判定する |
-| [count_policy.ax](../count_policy.ax) | [_count_policy.py](../_count_policy.py) | [件数に変換できるかを判断する](count_policy.md) |
-| [search_budget.ax](../search_budget.ax) | [_search_budget.py](../_search_budget.py) | 学習履歴から式の組み合わせを試す上限を決める |
+| [bootstrap/lexer.ax](../bootstrap/lexer.ax) | [_lexer.py](../src/_lexer.py) | 数字・識別子の先頭・空白・引用符などを分類する |
+| [bootstrap/symbols.ax](../bootstrap/symbols.ax) | [_symbols.py](../src/_symbols.py) | 単一記号を分類し、算術演算の優先順位を決める |
+| [bootstrap/endpoint.ax](../bootstrap/endpoint.ax) | [_endpoint.py](../src/_endpoint.py) | [演算後の下限と上限](endpoint.md)を求める |
+| [bootstrap/interval_fit.ax](../bootstrap/interval_fit.ax) | [_interval_fit.py](../src/_interval_fit.py) | [値域が許容範囲に収まるか](interval_fit.md)を判定する |
+| [bootstrap/count_policy.ax](../bootstrap/count_policy.ax) | [_count_policy.py](../src/_count_policy.py) | [件数に変換できるかを判断する](count_policy.md) |
+| [bootstrap/search_budget.ax](../bootstrap/search_budget.ax) | [_search_budget.py](../src/_search_budget.py) | 学習履歴から式の組み合わせを試す上限を決める |
 
 ## 自分の規則を使う例
 
-[記号の規則](../symbols.ax) は + と − に1、* に2を割り当てます。大きい値ほど先に結合し、同じ優先順位では左から計算します。−1 はその他の演算子、−2 は区切り、0 は該当しない文字です。通常の式、配列と範囲の map が同じ優先順位表を参照します。表は ASCII 128文字について一度だけ計算します。2文字の演算子は従来どおり優先してまとめます。
+[記号の規則](../bootstrap/symbols.ax) は + と − に1、* に2を割り当てます。大きい値ほど先に結合し、同じ優先順位では左から計算します。−1 はその他の演算子、−2 は区切り、0 は該当しない文字です。通常の式、配列と範囲の map が同じ優先順位表を参照します。表は ASCII 128文字について一度だけ計算します。2文字の演算子は従来どおり優先してまとめます。
 
-[探索方針](../search_budget.ax) の `1 + hit * 6` は `1 + (hit * 6)` と解釈されます。Axiom の集計最適化により、生成した関数の本体は `return sum(data) * 6 + len(data)` になります。履歴を1件ずつ加工してから合計する必要はありません。
+[探索方針](../bootstrap/search_budget.ax) の `1 + hit * 6` は `1 + (hit * 6)` と解釈されます。Axiom の集計最適化により、生成した関数の本体は `return sum(data) * 6 + len(data)` になります。履歴を1件ずつ加工してから合計する必要はありません。
 
 通常の解析では、記号規則自身が使う if と else if の内部も、位置情報付きのトークン列から直接読みます。例として未定義の名前があれば行と桁を示します。初回生成では従来の条件式パーサーを使うため、両方式を比較できます。
 
@@ -32,13 +32,13 @@ echo '[1,0,1,0]' | python axiom.py run search_budget.ax
 3. この表、端点計算、区間判定、件数判定と通常の解析器で同じ6ソースを再度コンパイルします。生成物が1バイトでも違えば、リポジトリのファイルを更新する前に停止します。
 4. `--check` はさらにリポジトリの生成物と比較します。生成物を更新するときは `python bootstrap.py` を実行してから再検証してください。
 
-`python -m unittest test_bootstrap test_interval_fit test_endpoint test_lexer test_budget test_count_policy` で、生成物がない状態からの復元、古いファイルの検出、規則の不一致、式の評価、全31通りの履歴を確認できます。文法を変更する場合は初回用の規則と Axiom 側の定義を両方更新します。
+`python -m unittest tests.test_bootstrap tests.test_interval_fit tests.test_endpoint tests.test_lexer tests.test_budget tests.test_count_policy` で、生成物がない状態からの復元、古いファイルの検出、規則の不一致、式の評価、全31通りの履歴を確認できます。文法を変更する場合は初回用の規則と Axiom 側の定義を両方更新します。
 
 これは6部品の再生成が安定することの確認です。ソースの走査、構文木の構築、型検査、最適化、コード生成などには引き続き Python が必要です。文法を自動で変更する機能はありません。
 
 ## 端点計算を実際のビルドで学習する
 
-v0.41 の [self_tune.py](../self_tune.py) は、値域の両端を求める [endpoint.ax](../endpoint.ax) を対象にした実験です。[スカラー版の実行環境](scalar_native.md) が必要です。
+v0.41 の [self_tune.py](../self_tune.py) は、値域の両端を求める [bootstrap/endpoint.ax](../bootstrap/endpoint.ax) を対象にした実験です。[スカラー版の実行環境](scalar_native.md) が必要です。
 
 ```sh
 python bootstrap.py --check
@@ -46,10 +46,10 @@ python self_tune.py
 ```
 
 1. 通常の2段階ビルドとディスク上の生成物の一致を確認します。6部品を再コンパイルし、端点計算に実際に渡された引数を記録します。
-2. endpoint.ax の学習版を作り、[探索回数を決める部品](../search_budget.ax) を32回コンパイルします。6倍して1を足す処理で、乗算の下限と上限、加算の下限と上限を毎回計算します。この128回の呼び出しで時間を測り、各結果を独立した計算と照合します。
+2. bootstrap/endpoint.ax の学習版を作り、[探索回数を決める部品](../bootstrap/search_budget.ax) を32回コンパイルします。6倍して1を足す処理で、乗算の下限と上限、加算の下限と上限を毎回計算します。この128回の呼び出しで時間を測り、各結果を独立した計算と照合します。
 3. 履歴を使って端点計算を再コンパイルし、履歴ファイルを削除します。再コンパイルした部品を別プロセスで起動し、コンパイラから標準入出力で呼び出します（native）。もう1つの候補では、記録した4組の引数に対する native の結果を参照実装と照合して表にします（cached）。表にない引数には通常の Python 部品（installed）を使います。
-4. 候補ごとに境界値を含む1,960ケースを検証し、6部品を生成して1バイトでも違えば中止します。現在この6部品のうち端点計算を呼ぶのは search_budget.ax です。
-5. search_budget.ax を各方式で20回ずつ、順序を入れ替えながら12組測ります。ソースの読み込み、解析、コード生成、結果の照合、実行中のプロセス間通信を含みます。事前学習、C のビルド、プロセス起動、表の準備は計測外です。1回あたりの時間の中央値が通常版より5%を超えて短く、かつ12組中9組以上でも5%を超えて短い候補のうち、中央値が最小のものを最終検証に使います。該当しなければ通常版を使います。
+4. 候補ごとに境界値を含む1,960ケースを検証し、6部品を生成して1バイトでも違えば中止します。現在この6部品のうち端点計算を呼ぶのは bootstrap/search_budget.ax です。
+5. bootstrap/search_budget.ax を各方式で20回ずつ、順序を入れ替えながら12組測ります。ソースの読み込み、解析、コード生成、結果の照合、実行中のプロセス間通信を含みます。事前学習、C のビルド、プロセス起動、表の準備は計測外です。1回あたりの時間の中央値が通常版より5%を超えて短く、かつ12組中9組以上でも5%を超えて短い候補のうち、中央値が最小のものを最終検証に使います。該当しなければ通常版を使います。
 
 最後に選んだ方式で6部品を再び照合します。生成した実行ファイルや表は実験の終了時に破棄し、既存のコンパイラと生成ファイルは上書きしません。計測値はこの小さなコンパイル処理に限ったものです。
 
@@ -69,12 +69,12 @@ Linux、Python 3.12.16、GCC 14.2.0 での3回の実験です。単位はコン�
 
 v0.42 の `python self_tune.py` は4つ目の候補 direct を追加します。64ビット Linux で、使っている CPython の開発ヘッダーが必要です。ヘッダーがない場合は direct を省いて従来の3方式を比較します。実験全体には引き続き cc と GMP が必要です。
 
-[direct_endpoint.py](../direct_endpoint.py) は endpoint.ax を解析し、スカラー版と同じコード生成処理で検査付きの64ビット演算を生成します。[CPython 拡張](../endpoint_module.c) として一時ディレクトリでビルドして読み込み、5整数のタプルを直接受け取ります。JSON への変換やプロセス間通信はありません。引数が64ビットに収まらない場合や途中で桁あふれが起きた場合、元のタプルを通常の Python 部品に渡して計算し直します。
+[direct_endpoint.py](../src/direct_endpoint.py) は bootstrap/endpoint.ax を解析し、スカラー版と同じコード生成処理で検査付きの64ビット演算を生成します。[CPython 拡張](../c_templates/endpoint_module.c) として一時ディレクトリでビルドして読み込み、5整数のタプルを直接受け取ります。JSON への変換やプロセス間通信はありません。引数が64ビットに収まらない場合や途中で桁あふれが起きた場合、元のタプルを通常の Python 部品に渡して計算し直します。
 
 別プロセス用の履歴には入出力の費用も含まれるため、direct にはその選択を流用しません。direct も1,960ケースと6部品の照合に合格してから測定します。
 
 - `endpoint median ns/call` はビルドで現れた4つの入力を128回繰り返し、1回あたりの時間を12組の中央値で示します。呼び出しとループの時間を含みます。
-- `search_budget.ax median us/build` は前節と同じコンパイル全体の測定です。最終検証に使う候補はこの結果だけで選びます。コンパイル1回で端点を呼ぶのは4回です。
+- `bootstrap/search_budget.ax median us/build` は前節と同じコンパイル全体の測定です。最終検証に使う候補はこの結果だけで選びます。コンパイル1回で端点を呼ぶのは4回です。
 
 #### v0.42 の測定例
 

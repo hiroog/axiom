@@ -1,19 +1,19 @@
 # v0.29　合計同士の積を含む式を簡約する
 
 ```sh
-python axiom.py check reconcile.ax --ir
-python axiom.py build squared_fee.ax
-python axiom.py build squared_fee.ax --target native -o fee
+python axiom.py check examples/reconcile.ax --ir
+python axiom.py build examples/squared_fee.ax
+python axiom.py build examples/squared_fee.ax --target native -o fee
 echo '[-5,0,9]' | ./fee
 ```
 
 ## 値を調べずに答えが決まる例
 
-[reconcile.ax](../reconcile.ax) は、2倍した値が11未満の組と、元の入力が6以上の組を集めて二乗します。元の値が整数なので、前者は5以下です。両組は重ならず全入力を覆い、両方とも1要素あたりの寄与は 2 × x です。全体の合計を2倍して二乗した値との差は、空配列を含めて常に0になります。
+[examples/reconcile.ax](../examples/reconcile.ax) は、2倍した値が11未満の組と、元の入力が6以上の組を集めて二乗します。元の値が整数なので、前者は5以下です。両組は重ならず全入力を覆い、両方とも1要素あたりの寄与は 2 × x です。全体の合計を2倍して二乗した値との差は、空配列を含めて常に0になります。
 
 境界を「7以上」に変えると、入力6が漏れます。配列 [6] では結果は −144 です。この場合、常に0とする変換は行いません。
 
-[squared_fee.ax](../squared_fee.ax) は A を 3x + 5 の合計、B を 3x の合計として A² − 2AB + B² を求めます。要素数を n とすると A − B = 5n なので、結果は 25n² です。上の実行例の答えは225です。
+[examples/squared_fee.ax](../examples/squared_fee.ax) は A を 3x + 5 の合計、B を 3x の合計として A² − 2AB + B² を求めます。要素数を n とすると A − B = 5n なので、結果は 25n² です。上の実行例の答えは225です。
 
 ## 仕組みと制限
 
@@ -31,7 +31,7 @@ Python 3.12.16、50万件の JSON 配列（0始まりの i に対して i % 257 
 
 | 例 | v0.28 | v0.29 |
 | --- | ---: | ---: |
-| squared_fee.ax | 178.6 ms | 149.5 ms |
-| reconcile.ax | 211.9 ms | 159.8 ms |
+| examples/squared_fee.ax | 178.6 ms | 149.5 ms |
+| examples/reconcile.ax | 211.9 ms | 159.8 ms |
 
 測定環境によって結果は変わります。式が定数になった場合でも入力の読み取り時間は残ります。

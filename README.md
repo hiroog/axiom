@@ -6,7 +6,38 @@
 
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
-[設計構想](docs/Axiom.md) ・ [サンプル](smallest.ax) ・ [実測結果](results.csv)
+[設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
+
+## 最初の実行とテスト
+
+```sh
+echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python3 axiom.py run examples/smallest.ax
+python3 -m unittest
+```
+
+最初のコマンドは小さい順に10件を返します。期待値は `[-5, 0, 1, 2, 3, 3, 4, 6, 7, 8]` です。
+
+### Ubuntu 24.04 でネイティブ機能もテストする
+
+`cc` が Clang 18 の環境では、次のコマンドで開発用ライブラリを追加して全テストを実行できます。
+
+```sh
+sudo apt install libgmp-dev libomp-18-dev python3-dev
+python3 -m unittest -v
+```
+
+スカラー整数の演算には GMP、並列処理には OpenMP、CPython 拡張のビルドには Python の開発用ヘッダーを使います。必要なライブラリやヘッダーがない場合は、該当するテストがスキップされます。
+
+## リポジトリの構成
+
+- ルートに [CLI](axiom.py) とビルド・計測用のスクリプトがあります。
+- [src/](src/) にコンパイラ本体と生成済みの Python モジュールがあります。
+- [examples/](examples/) に Axiom のサンプルと生成例 [compiled.py](examples/compiled.py) があります。
+- [bootstrap/](bootstrap/) の6つのソースからコンパイラの一部を生成します。`python3 bootstrap.py --check` で[再生成結果を検証](docs/bootstrap.md)できます。
+- [c_templates/](c_templates/) にネイティブコード生成用の C ファイルがあります。
+- [tests/](tests/) のテストは `python3 -m unittest tests.test_lexer` のように個別に実行できます。
+- [benchmarks/](benchmarks/) の計測は `python3 -m benchmarks.bench_incremental` のように実行します。[過去の計測結果](benchmarks/results/) は CSV で保存しています。
+- [docs/](docs/) に言語仕様と最適化の解説があります。
 
 ## 編集しながら差分コンパイルする
 
@@ -58,13 +89,13 @@ v0.53 では [複数行の関数の編集](docs/incremental.md#複数行の関�
 
 v0.52 では [1行だけで完結する編集](docs/incremental.md#1行だけで完結する編集) に対応しました。ほかから呼ばれていない1行の関数で式を書き換えると、全文の組み立てと他の行のキャッシュ更新を省けます。
 
-v0.51 では [範囲編集](docs/incremental.md#範囲編集) に対応しました。初回にソースを渡すと、次からは `session.edit(start, end, text)` で変更箇所だけを指定できます。比較は `python bench_incremental.py --edit` で実行できます。
+v0.51 では [範囲編集](docs/incremental.md#範囲編集) に対応しました。初回にソースを渡すと、次からは `session.edit(start, end, text)` で変更箇所だけを指定できます。比較は `python -m benchmarks.bench_incremental --edit` で実行できます。
 
 v0.50 では [関数本体のトークン収集](docs/incremental.md#関数本体のトークン収集) を再解析が必要になるまで保留します。省略できたトークン数は `skipped_body_tokens` で確認できます。
 
 v0.49 では [関数宣言の再利用](docs/incremental.md#関数宣言の再利用) に対応しました。式だけを編集すると、引数や戻り値の型の解析結果を引き継ぎます。再利用した宣言の名前は `reused_declarations` で確認できます。
 
-v0.48 では [行内の相対位置](docs/incremental.md#行内の相対位置) を使い、行が移動したときもトークンをそのまま再利用します。`python bench_incremental.py` で、先頭に1文字追加する場合を含めて測定できます。
+v0.48 では [行内の相対位置](docs/incremental.md#行内の相対位置) を使い、行が移動したときもトークンをそのまま再利用します。`python -m benchmarks.bench_incremental` で、先頭に1文字追加する場合を含めて測定できます。
 
 v0.47 では [字句解析も行単位で再利用](docs/incremental.md#行単位の字句解析) します。lexed_lines は読み直した行数、reused_lines は再利用した行数です。
 
@@ -77,15 +108,15 @@ v0.46 の [差分コンパイル](docs/incremental.md) は、Python 版 auto で
 
 ## コンパイル時間を調べる
 
-v0.45 では、同じ関数内で引数の値が同じ純粋な関数呼び出しを繰り返すと、最初の展開結果を再利用します。`python bench_bodies.py` で [関数本体の解析とコンパイル全体](docs/compiler_profile.md#関数本体の解析と展開) を比較できます。
+v0.45 では、同じ関数内で引数の値が同じ純粋な関数呼び出しを繰り返すと、最初の展開結果を再利用します。`python -m benchmarks.bench_bodies` で [関数本体の解析とコンパイル全体](docs/compiler_profile.md#関数本体の解析と展開) を比較できます。
 
-v0.44 の `python profile_compiler.py --split-declarations *.ax` は字句解析と関数宣言の読み取りを個別に測ります。[測定方法と旧版との比較](docs/compiler_profile.md#字句解析と宣言の分離計測)
+v0.44 の `python profile_compiler.py --split-declarations examples/*.ax bootstrap/*.ax` は字句解析と関数宣言の読み取りを個別に測ります。[測定方法と旧版との比較](docs/compiler_profile.md#字句解析と宣言の分離計測)
 
 v0.43 では Python 版 auto の [工程別の計測](docs/compiler_profile.md) ができます。各ファイルと全体について最も時間のかかった工程を表示します。共通の入出力処理は1プロセスで一度だけ読み込んで再利用します。
 
 ```sh
-python profile_compiler.py search_budget.ax count_policy.ax endpoint.ax
-python profile_compiler.py --json --repeat 15 *.ax
+python profile_compiler.py bootstrap/search_budget.ax bootstrap/count_policy.ax bootstrap/endpoint.ax
+python profile_compiler.py --json --repeat 15 examples/*.ax bootstrap/*.ax
 ```
 
 ## Axiom でコンパイラの一部を作る
@@ -94,18 +125,18 @@ v0.42 では [端点計算の直接呼び出し](docs/bootstrap.md#端点計算�
 
 v0.41 では [コンパイラ自身のビルドで学習する実験](docs/bootstrap.md#端点計算を実際のビルドで学習する) を追加しました。`python self_tune.py` で、端点計算を学習・再コンパイルし、生成物とコンパイル時間を比較できます。Linux の cc と GMP が必要です。既定のコンパイラは変更しません。
 
-v0.35 では [変数間の値域伝播](docs/conditions.md#値域の伝播) に対応しました。`python axiom.py check value_ranges.ax --ir` で、[サンプル](value_ranges.ax) の最後の比較が消える理由を確認できます。
+v0.35 では [変数間の値域伝播](docs/conditions.md#値域の伝播) に対応しました。`python axiom.py check examples/value_ranges.ax --ir` で、[サンプル](examples/value_ranges.ax) の最後の比較が消える理由を確認できます。
 
 v0.34 では [比較の推移律](docs/conditions.md#比較の推移律) を使います。`a < b` と `b <= c` が成立する枝で、`a < c` の再判定を省きます。
 
-v0.33 では [整数変数どうしの比較](docs/interval_fit.md) に対応しました。[Axiom で書いた区間判定](interval_fit.ax) が、各演算で64ビットの桁あふれ検査が必要かを判定します。
+v0.33 では [整数変数どうしの比較](docs/interval_fit.md) に対応しました。[Axiom で書いた区間判定](bootstrap/interval_fit.ax) が、各演算で64ビットの桁あふれ検査が必要かを判定します。
 
-v0.32 では [複数の int 引数](docs/endpoint.md) に対応しました。[演算後の下限と上限を求める関数](endpoint.ax) を Axiom で書き、コンパイラ自身の値域解析で使います。
+v0.32 では [複数の int 引数](docs/endpoint.md) に対応しました。[演算後の下限と上限を求める関数](bootstrap/endpoint.ax) を Axiom で書き、コンパイラ自身の値域解析で使います。
 
-v0.31 では、合計を件数から求められるかを [Axiom で書いた最適化規則](count_policy.ax) が判断します。規則自体の8組の集計も、Axiom が1つのループにまとめます。[判断の仕組み](docs/count_policy.md)
+v0.31 では、合計を件数から求められるかを [Axiom で書いた最適化規則](bootstrap/count_policy.ax) が判断します。規則自体の8組の集計も、Axiom が1つのループにまとめます。[判断の仕組み](docs/count_policy.md)
 
 ```sh
-python axiom.py check inverse.ax --ir
+python axiom.py check examples/inverse.ax --ir
 python bootstrap.py --check
 ```
 
@@ -116,16 +147,16 @@ python bootstrap.py --check
 v0.40 では [実行履歴を使った再コンパイル](docs/scalar_native.md#履歴を使って再コンパイルする) ができます。`--use-profile` で入力サイズ別の選択を組み込むと、完成した実行ファイルは履歴ファイルなしで動きます。
 
 ```sh
-python axiom.py build feedback.ax --target native --mode learn -o trainer
+python axiom.py build examples/feedback.ax --target native --mode learn -o trainer
 python -c 'print("3\n"*256+"4611686018427387904\n"*256, end="")' | ./trainer --stream --stats --profile score.axprof > /dev/null
-python axiom.py build feedback.ax --target native --use-profile score.axprof -o tuned
+python axiom.py build examples/feedback.ax --target native --use-profile score.axprof -o tuned
 echo 3 | ./tuned --stats
 ```
 
 v0.39 では [スカラー版の学習履歴](docs/scalar_native.md#履歴を次の起動に引き継ぐ) を保存できます。計測途中でも、次回は続きから始められます。
 
 ```sh
-python axiom.py build exact.ax --target native --mode learn -o adaptive
+python axiom.py build examples/exact.ax --target native --mode learn -o adaptive
 echo 3 | ./adaptive --profile exact.axprof --stats
 echo 4 | ./adaptive --profile exact.axprof --stats
 ```
@@ -137,54 +168,54 @@ v0.37 では静的に幅が決まらない加減乗算にも、桁あふれを�
 v0.36 の [スカラー整数のネイティブ版](docs/scalar_native.md) は、値域の証明に応じて int32_t、int64_t、任意精度の GMP を使い分けます。
 
 ```sh
-python axiom.py build value_ranges.ax --target native -o score
+python axiom.py build examples/value_ranges.ax --target native -o score
 echo '[98,99]' | ./score
 ```
 
 結果は197です。入力は任意精度で受け取り、条件で範囲が絞れた後の乗算と加算は32ビットで実行します。
 
 ```sh
-echo 1000000000000000000000000000000 | python axiom.py run exact.ax
-python axiom.py check exact.ax --ir
+echo 1000000000000000000000000000000 | python axiom.py run examples/exact.ax
+python axiom.py check examples/exact.ax --ir
 ```
 
-[連続する二乗の差](exact.ax) を関数と let に分けて書いても、Python 版 auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
+[連続する二乗の差](examples/exact.ax) を関数と let に分けて書いても、Python 版 auto は (n + 1)² − n² を 2n + 1 に簡約します。i32 入力の範囲は変わりません。[整数の仕様・実測と制限](docs/integers.md)
 
 ## 配列の合計がどこまで簡単になるか
 
 ```sh
-python axiom.py check reconcile.ax --ir
-python axiom.py build squared_fee.ax
-echo '[-5,0,9]' | python axiom.py run squared_fee.ax
+python axiom.py check examples/reconcile.ax --ir
+python axiom.py build examples/squared_fee.ax
+echo '[-5,0,9]' | python axiom.py run examples/squared_fee.ax
 ```
 
 3件に対する最後の例の答えは225です。集計コードでは長さだけを使います。入力時の型と範囲は引き続き検証します。
 
 | サンプル | コンパイラが導いた計算 | 解説 |
 | --- | --- | --- |
-| [reconcile.ax](reconcile.ax) | 2組を合わせた合計と全体の合計を照合した結果は常に0 | [積の簡約](docs/identities.md) |
-| [squared_fee.ax](squared_fee.ax) | 合計同士の積を含む式が 25 × 件数² になる | [適用条件と実測](docs/identities.md) |
-| [balance.ax](balance.ax) ・ [split.ax](split.ax) | 5 × 件数、または全体の合計 × 2 | [複数の合計](docs/segments.md) |
-| [affine.ax](affine.ax) ・ [adjusted.ax](adjusted.ax) | 対象要素の合計と件数から答えを出す | [ループ外への移動](docs/aggregate.md) |
-| [inverse.ax](inverse.ax) | 0の個数を数える | [条件の逆算](docs/pushdown.md) ・ [件数への変換](docs/counting.md) |
-| [bounded.ax](bounded.ax) | 重複する比較と乗算の桁あふれ検査を省く | [値域の証明](docs/bounds.md) |
+| [examples/reconcile.ax](examples/reconcile.ax) | 2組を合わせた合計と全体の合計を照合した結果は常に0 | [積の簡約](docs/identities.md) |
+| [examples/squared_fee.ax](examples/squared_fee.ax) | 合計同士の積を含む式が 25 × 件数² になる | [適用条件と実測](docs/identities.md) |
+| [examples/balance.ax](examples/balance.ax) ・ [examples/split.ax](examples/split.ax) | 5 × 件数、または全体の合計 × 2 | [複数の合計](docs/segments.md) |
+| [examples/affine.ax](examples/affine.ax) ・ [examples/adjusted.ax](examples/adjusted.ax) | 対象要素の合計と件数から答えを出す | [ループ外への移動](docs/aggregate.md) |
+| [examples/inverse.ax](examples/inverse.ax) | 0の個数を数える | [条件の逆算](docs/pushdown.md) ・ [件数への変換](docs/counting.md) |
+| [examples/bounded.ax](examples/bounded.ax) | 重複する比較と乗算の桁あふれ検査を省く | [値域の証明](docs/bounds.md) |
 
 [ネイティブ逐次版](docs/blocks.md) の入力配列用バッファは最大64 KiB です。件数だけで済む場合は配列を確保しません。
 
 ## 変数と計算式を組み合わせる
 
 ```sh
-echo '[-2,3,4]' | python axiom.py run expressions.ax
-python axiom.py check expressions.ax --ir
+echo '[-2,3,4]' | python axiom.py run examples/expressions.ax
+python axiom.py check examples/expressions.ax --ir
 ```
 
-[サンプル](expressions.ax) の `total + 2 * bonus` は19になります。括弧を付けた `(total + 2) * bonus` は49です。[演算の優先順位・計算の共有・制限](docs/expressions.md)
+[サンプル](examples/expressions.ax) の `total + 2 * bonus` は19になります。括弧を付けた `(total + 2) * bonus` は49です。[演算の優先順位・計算の共有・制限](docs/expressions.md)
 
 ## 関数名・引数・型を取り出す
 
 ```sh
 echo 'fn double(x: i32)' | python axiom.py signatures -
-python axiom.py signatures functions.ax
+python axiom.py signatures examples/functions.ax
 ```
 
 1行目では関数名 double、引数名 x、型 i32 を取得できます。2行目はファイル内の全関数の宣言と位置を JSON で返します。[見出しの解析とエラーの読み方](docs/signatures.md)
@@ -193,50 +224,50 @@ python axiom.py signatures functions.ax
 
 ```sh
 echo 'fn double(x: i32)' | python axiom.py tokens -
-python axiom.py tokens lexer.ax
+python axiom.py tokens bootstrap/lexer.ax
 ```
 
-1行目は7個のトークンを、種類・元の文字列・位置とともに JSON で返します。2行目では [Axiom で書いた文字分類器](lexer.ax) 自身を読みます。[字句解析の仕様と検証方法](docs/lexer.md)
+1行目は7個のトークンを、種類・元の文字列・位置とともに JSON で返します。2行目では [Axiom で書いた文字分類器](bootstrap/lexer.ax) 自身を読みます。[字句解析の仕様と検証方法](docs/lexer.md)
 
 ## Axiom で自分のソースを読む（Python版）
 
 ```sh
-python axiom.py run classify.ax --text-file classify.ax
+python axiom.py run examples/classify.ax --text-file examples/classify.ax
 ```
 
-[分類器](classify.ax) が自身のソースを読み、その他・数字・英字・空白の順に個数を返します。LF 改行での結果は [79, 15, 133, 136] です。既定では文字の分類と集計を1回の走査にまとめます。[文字列の仕様・使い方・メモリの比較](docs/text.md)
+[分類器](examples/classify.ax) が自身のソースを読み、その他・数字・英字・空白の順に個数を返します。LF 改行での結果は [79, 15, 133, 136] です。既定では文字の分類と集計を1回の走査にまとめます。[文字列の仕様・使い方・メモリの比較](docs/text.md)
 
 ## 条件から不要な判定を消す（Python版）
 
 ```sh
-echo 4 | python axiom.py run conditions.ax
-python axiom.py check conditions.ax --ir
+echo 4 | python axiom.py run examples/conditions.ax
+python axiom.py check examples/conditions.ax --ir
 ```
 
-[条件分岐の例](conditions.ax) では、n が正だと分かった後の「n は0以下か」という判定を省きます。4を入力すると16になります。[if・else if・else の使い方と制限](docs/conditions.md)
+[条件分岐の例](examples/conditions.ax) では、n が正だと分かった後の「n は0以下か」という判定を省きます。4を入力すると16になります。[if・else if・else の使い方と制限](docs/conditions.md)
 
 ## 関数を分けて書く
 
 ```sh
-echo '[-2,3,4]' | python axiom.py run functions.ax
-python axiom.py check functions.ax --ir
+echo '[-2,3,4]' | python axiom.py run examples/functions.ax
+python axiom.py check examples/functions.ax --ir
 ```
 
-[4つの関数を使う例](functions.ax) は、正の数の合計とその2倍を足して21を返します。2か所から同じ関数を呼んでも、生成したコードでは配列を1回だけ読みます。[関数の書き方・生成コード・制限](docs/functions.md)
+[4つの関数を使う例](examples/functions.ax) は、正の数の合計とその2倍を足して21を返します。2か所から同じ関数を呼んでも、生成したコードでは配列を1回だけ読みます。[関数の書き方・生成コード・制限](docs/functions.md)
 
 ## Axiom でコンパイラの一部を書く
 
-[探索回数を決める関数](search_budget.ax)を Axiom で書き、コンパイラに組み込みました。直近の探索結果に応じて、試す組み合わせの上限を4〜28組に調整します。[実行例・再生成・測定結果・規則ファイルの互換性](docs/budget.md) ・ [セルフホスティングへの道筋](VISION.md)
+[探索回数を決める関数](bootstrap/search_budget.ax)を Axiom で書き、コンパイラに組み込みました。直近の探索結果に応じて、試す組み合わせの上限を4〜28組に調整します。[実行例・再生成・測定結果・規則ファイルの互換性](docs/budget.md) ・ [セルフホスティングへの道筋](VISION.md)
 
 ## 覚えた2つの式を組み合わせる（Python版・実験機能）
 
-普通の和と二乗の和を保存しておくと、初めて見る [weighted.ax](weighted.ax) の合計を2例から推定できます。入力範囲全体で正しいことを確かめてから採用します。[試し方・推定を誤る例・コンパイル時間](docs/generalization.md)
+普通の和と二乗の和を保存しておくと、初めて見る [examples/weighted.ax](examples/weighted.ax) の合計を2例から推定できます。入力範囲全体で正しいことを確かめてから採用します。[試し方・推定を誤る例・コンパイル時間](docs/generalization.md)
 
 ## 見つけた式を別のプログラムで使う（Python版・実験機能）
 
 ```sh
-python axiom.py check pattern.ax --mode discover --rules demo.axiom-rules.json
-python axiom.py check pattern_alt.ax --mode discover --rules demo.axiom-rules.json
+python axiom.py check examples/pattern.ax --mode discover --rules demo.axiom-rules.json
+python axiom.py check examples/pattern_alt.ax --mode discover --rules demo.axiom-rules.json
 ```
 
 2つの例は、開始位置を変えて同じ奇数列を足します。2回目は保存した式を新しいプログラムに照らして検証し、正しければサンプルの生成を省きます。[仕組みとコンパイル時間の比較](docs/rules.md)
@@ -244,9 +275,9 @@ python axiom.py check pattern_alt.ax --mode discover --rules demo.axiom-rules.js
 ## 例から式を見つけ、反例を探す（Python版・実験機能）
 
 ```sh
-python axiom.py check pattern.ax --mode discover --ir
-python axiom.py check misleading.ax --mode discover
-python axiom.py build cancellation.ax --mode discover
+python axiom.py check examples/pattern.ax --mode discover --ir
+python axiom.py check examples/misleading.ax --mode discover
+python axiom.py build examples/cancellation.ax --mode discover
 ```
 
 3、8、15、24、35 から n² + 2n を推定し、元の式と一致する入力範囲を検査します。2番目の例では、最初の5点だけだと誤る候補を入力6で棄却します。コンパイル時間と実行時間の両方を [検証手順と実測結果](docs/discovery.md) に記載しています。
@@ -260,9 +291,9 @@ fn squares(n: i32) -> int {
 ```
 
 ```sh
-python axiom.py check squares.ax --ir
-echo 10 | python axiom.py run squares.ax
-python axiom.py bench polynomial.ax
+python axiom.py check examples/squares.ax --ir
+echo 10 | python axiom.py run examples/squares.ax
+python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
@@ -276,9 +307,9 @@ fn triangular(n: i32) -> int {
 ```
 
 ```sh
-echo 1000000000 | python axiom.py run triangular.ax
-python axiom.py check range_shared.ax --ir
-python axiom.py build range_shared.ax
+echo 1000000000 | python axiom.py run examples/triangular.ax
+python axiom.py check examples/range_shared.ax --ir
+python axiom.py build examples/range_shared.ax
 ```
 
 最初の結果は `500000000500000000`。範囲の全要素を作らず、両端と件数から直接計算します。[変換の条件と比較結果](docs/ranges.md)
@@ -296,10 +327,10 @@ fn calculate(data: [i32]) {
 ```
 
 ```sh
-echo '[-1,2,3]' | python axiom.py run bindings.ax
-python axiom.py check bindings.ax --ir
-python axiom.py build shared.ax
-python axiom.py bench shared.ax
+echo '[-1,2,3]' | python axiom.py run examples/bindings.ax
+python axiom.py check examples/bindings.ax --ir
+python axiom.py build examples/shared.ax
+python axiom.py bench examples/shared.ax
 ```
 
 最初の結果は10。変数を挟んでも1回のループにまとめます。中間表現（IR）は各値の型と依存関係を表示します。複数の集計が同じ入力を共有する場合、Python版では条件が合えば合計も再利用します。[構文と最適化の例](docs/bindings.md)
@@ -307,7 +338,7 @@ python axiom.py bench shared.ax
 ## ネイティブ実行ファイルを作る（Linux）
 
 ```sh
-python axiom.py build positive.ax --target native -o positive
+python axiom.py build examples/positive.ax --target native -o positive
 echo '[-2,0,3,4]' | ./positive
 ```
 
@@ -318,9 +349,9 @@ echo '[-2,0,3,4]' | ./positive
 ## 大きい入力で自動並列化を試す
 
 ```sh
-python axiom.py build positive.ax --target native --parallel -o positive-omp
+python axiom.py build examples/positive.ax --target native --parallel -o positive-omp
 echo '[-2,0,3,4]' | ./positive-omp
-python bench_parallel.py
+python -m benchmarks.bench_parallel
 ```
 
 OpenMP対応の cc が必要です。小さい入力は逐次処理し、加算順を変えても安全な大規模入力は最大4スレッドで集約します。従来のビルドは引き続き逐次実行です。[並列化の条件と実測結果](docs/parallel.md)
@@ -328,9 +359,9 @@ OpenMP対応の cc が必要です。小さい入力は逐次処理し、加算�
 ## ネイティブ版で実行方式を学習する（実験機能）
 
 ```sh
-python axiom.py build positive.ax --target native --parallel --mode learn -o positive-learn
+python axiom.py build examples/positive.ax --target native --parallel --mode learn -o positive-learn
 python -c 'import json; row=json.dumps([3,-1]*262144); print((row+"\n")*12,end="")' | ./positive-learn --stream --stats
-python bench_learning.py
+python -m benchmarks.bench_learning
 ```
 
 通常ループ、SIMD、並列集約を実測して方式を選びます。安定すると探索を止め、遅延が続くと再学習します。結果は標準出力、判断の内訳は標準エラーに出ます。
@@ -340,9 +371,9 @@ python bench_learning.py
 ## 実行前に型と最適化を確認する
 
 ```sh
-python axiom.py check positive.ax
-python axiom.py check trace.ax
-python axiom.py check smallest.ax --mode learn
+python axiom.py check examples/positive.ax
+python axiom.py check examples/trace.ax
+python axiom.py check examples/smallest.ax --mode learn
 ```
 
 戻り値の型は省略できます。集約の途中で値を表示するには関数に `!io` を宣言します。
@@ -356,7 +387,7 @@ fn inspect_values(data: [i32]) !io {
 }
 ```
 
-この例では表示順を守るため段階別に処理します。出力のない positive.ax は融合します。[型推論と副作用の検査](docs/analysis.md) で、2つの実行方式の違いを確認できます。
+この例では表示順を守るため段階別に処理します。出力のない examples/positive.ax は融合します。[型推論と副作用の検査](docs/analysis.md) で、2つの実行方式の違いを確認できます。
 
 ## ループ融合を試す
 
@@ -370,9 +401,9 @@ fn double_positive(data: [i32]) -> int {
 ```
 
 ```sh
-echo "[-2,0,3,4]" | python axiom.py run positive.ax
-python axiom.py build positive.ax > my_program.py
-python axiom.py bench positive.ax
+echo "[-2,0,3,4]" | python axiom.py run examples/positive.ax
+python axiom.py build examples/positive.ax > my_program.py
+python axiom.py bench examples/positive.ax
 ```
 
 実行結果は `14`。既定では1回のループで合計します。各段階で配列を作る場合は `--mode staged` を指定します。[構文と性能比較](docs/fusion.md) に対応範囲と計測方法をまとめています。
@@ -380,15 +411,15 @@ python axiom.py bench positive.ax
 ## 最小の10件を取り出す
 
 ```sh
-echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python axiom.py run smallest.ax
+echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python axiom.py run examples/smallest.ax
 ```
 
-期待値は `[-5, 0, 1, 2, 3, 3, 4, 6, 7, 8]` です。smallest.ax の take(10) を take(3) に変更すると先頭3件だけ返ります。
+期待値は `[-5, 0, 1, 2, 3, 3, 4, 6, 7, 8]` です。examples/smallest.ax の take(10) を take(3) に変更すると先頭3件だけ返ります。
 
 ```sh
-python axiom.py build smallest.ax > my_program.py
+python axiom.py build examples/smallest.ax > my_program.py
 echo "[4,2,2,1]" | python my_program.py
-python axiom.py bench smallest.ax
+python axiom.py bench examples/smallest.ax
 python -m unittest -v
 ```
 
@@ -402,7 +433,7 @@ fn smallest(data: [i32]) -> [i32] {
 }
 ```
 
-入力は符号付き32ビット整数のJSON配列です。重複を保ち、指定件数に満たなければ全要素を昇順で返します。コンパイラは構文全体を照合し、件数を定数に埋め込んだPythonコードを生成します。compiled.py は learn で生成した例です。
+入力は符号付き32ビット整数のJSON配列です。重複を保ち、指定件数に満たなければ全要素を昇順で返します。コンパイラは構文全体を照合し、件数を定数に埋め込んだPythonコードを生成します。examples/compiled.py は learn で生成した例です。
 
 run と build で以下のオプションを使えます。
 
@@ -414,19 +445,19 @@ run と build で以下のオプションを使えます。
 ## Python版で sort/take のオンライン学習を試す
 
 ```sh
-printf '[4,1,9,2,3,5,6,7,8,10,11]\n[4,1,9,2,3,5,6,7,8,10,12]\n' | python axiom.py run smallest.ax --mode learn --stream
-python axiom.py build smallest.ax --mode learn > my_program.py
-python bench_online.py
+printf '[4,1,9,2,3,5,6,7,8,10,11]\n[4,1,9,2,3,5,6,7,8,10,12]\n' | python axiom.py run examples/smallest.ax --mode learn --stream
+python axiom.py build examples/smallest.ax --mode learn > my_program.py
+python -m benchmarks.bench_online
 ```
 
 `--stream` では1行につき1配列を読み、結果を1行ずつ返します。生成したプログラムにも `--stream` を渡せます。入力に誤りがあるとその行で停止します。履歴は既定でメモリ内だけに保持します。次の例では同じファイルを指定して別プロセスから学習を再開します。
 
 ```sh
-echo "[4,1,9,2,3,5,6,7,8,10,11]" | python axiom.py run smallest.ax --mode learn --profile demo.axiom-profile.json
-echo "[4,1,9,2,3,5,6,7,8,10,12]" | python compiled.py --profile demo.axiom-profile.json
+echo "[4,1,9,2,3,5,6,7,8,10,11]" | python axiom.py run examples/smallest.ax --mode learn --profile demo.axiom-profile.json
+echo "[4,1,9,2,3,5,6,7,8,10,12]" | python examples/compiled.py --profile demo.axiom-profile.json
 ```
 
-[履歴の扱いと探索コストの実験](docs/profile.md) ・ [比較結果](adaptive_results.csv)
+[履歴の扱いと探索コストの実験](docs/profile.md) ・ [比較結果](benchmarks/results/adaptive_results.csv)
 
 学習の様子をPythonから確認する例です。実行環境によって選択は変わります。
 
@@ -443,10 +474,14 @@ for i in range(40):
     print(i + 1, fn.last, result)
 ```
 
-[旧版 v0.2 の学習方式と実験](docs/online.md) ・ [計測結果](online_results.csv)
+[旧版 v0.2 の学習方式と実験](docs/online.md) ・ [計測結果](benchmarks/results/online_results.csv)
 
 ## 固定ルールの計測と限界
 
-results.csv は Python 3.12.16 での参考値です。bench は固定シードの乱数列と、それを昇順・降順にした列で3方式の一致を確認し、順番を交代して9回測定します。単位は1回あたりのマイクロ秒の中央値です。入力生成、JSON処理、型検査、コンパイルは除外します。auto の選択時間は含みます。実行環境や測定の揺れにより結果は変わります。
+benchmarks/results/results.csv は Python 3.12.16 での参考値です。bench は固定シードの乱数列と、それを昇順・降順にした列で3方式の一致を確認し、順番を交代して9回測定します。単位は1回あたりのマイクロ秒の中央値です。入力生成、JSON処理、型検査、コンパイルは除外します。auto の選択時間は含みます。実行環境や測定の揺れにより結果は変わります。
 
 先頭だけが整列していると選択を誤る場合があります。正しい結果を保ったまま速度がどう変わるかを試すための仮ルールです。形式検証は未実装です。
+
+## ライセンス
+
+Axiom は [MIT ライセンス](LICENSE) のもとで配布しています。

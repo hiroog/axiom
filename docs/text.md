@@ -1,19 +1,19 @@
 # Axiom でソースコードの文字を分類する
 
-[分類器 classify.ax](../classify.ax) と、読み込むソースに同じファイルを指定できます。
+[分類器 examples/classify.ax](../examples/classify.ax) と、読み込むソースに同じファイルを指定できます。
 
 ```sh
-python axiom.py run classify.ax --text-file classify.ax
-python axiom.py run classify.ax --text-file search_budget.ax
-echo '"A9 あ!"' | python axiom.py run classify.ax
+python axiom.py run examples/classify.ax --text-file examples/classify.ax
+python axiom.py run examples/classify.ax --text-file bootstrap/search_budget.ax
+echo '"A9 あ!"' | python axiom.py run examples/classify.ax
 ```
 
 出力の順序は **[その他, 数字, 英字, 空白]** です。リポジトリの LF 改行で次の結果になります。
 
 | 入力 | その他 | 数字 | 英字 | 空白 | 計 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| classify.ax | 79 | 15 | 133 | 136 | 363 |
-| search_budget.ax | 37 | 6 | 81 | 33 | 157 |
+| examples/classify.ax | 79 | 15 | 133 | 136 | 363 |
+| bootstrap/search_budget.ax | 37 | 6 | 81 | 33 | 157 |
 | A9 あ! | 2 | 1 | 1 | 1 | 5 |
 
 ## 何を計算しているか
@@ -45,10 +45,10 @@ fn main(source: str) -> [int] {
 ## 最適化の確認
 
 ```sh
-python axiom.py check classify.ax --ir
-python axiom.py build classify.ax --mode staged
-python axiom.py build classify.ax --mode auto
-python -m unittest test_text
+python axiom.py check examples/classify.ax --ir
+python axiom.py build examples/classify.ax --mode staged
+python axiom.py build examples/classify.ax --mode auto
+python -m unittest tests.test_text
 ```
 
 staged はコードポイントと分類番号の配列を作ります。auto は1つのループで読み取り、分類、集計を行います。Python 3.12.16 で 363,000 文字を処理した際、計算中に tracemalloc が記録した追加メモリのピークは staged が 5,853,680 バイト、auto が 240 バイトでした。入力文字列・コンパイル・ファイル読み込みは測定外です。プロセス全体のメモリ使用量はこれより大きくなります。
@@ -60,7 +60,7 @@ from pathlib import Path
 import tracemalloc
 from axiom import compile_fn, parse
 
-source = Path('classify.ax').read_text(encoding='utf-8')
+source = Path('examples/classify.ax').read_text(encoding='utf-8')
 text = source * 1000
 graph = parse(source)
 for mode in ('staged', 'auto'):

@@ -1,11 +1,11 @@
 # v0.23　絞り込みから整数の範囲を求める
 
 ```sh
-python axiom.py check bounded.ax --ir
-python axiom.py build bounded.ax --target c --parallel
+python axiom.py check examples/bounded.ax --ir
+python axiom.py build examples/bounded.ax --target c --parallel
 ```
 
-[例](../bounded.ax) では入力を −100 以上 100 以下に絞ります。次の条件 `x < 101` は必ず真なので、64ビット版から削除できます。10万倍を2回繰り返しても絶対値は最大1兆です。どちらの乗算にも検査は要りません。
+[例](../examples/bounded.ax) では入力を −100 以上 100 以下に絞ります。次の条件 `x < 101` は必ず真なので、64ビット版から削除できます。10万倍を2回繰り返しても絶対値は最大1兆です。どちらの乗算にも検査は要りません。
 
 合計については、入力件数が ⌊(2⁶³ − 1) / 10¹²⌋ = 9,223,372 以下なら、どの順に足しても全ての部分和が64ビットに収まります。これで並列化や学習の候補になります。件数を超えると逐次加算で検査し、実際にあふれた場合だけ生成された実行ファイルが多倍長で再計算します。
 
@@ -20,6 +20,6 @@ python axiom.py build bounded.ax --target c --parallel
 
 ## 実測例
 
-GCC 14.2.0、-O3 -fopenmp、OMP_NUM_THREADS=4、OMP_DYNAMIC=FALSE。両版の kernel に同じ bounded.ax と parallel=True を指定し、400万件（0始まりの i に対して i % 257 − 128）を繰り返し集計しました。各20回の平均を実行順を交互に変えて12組測り、中央値は v0.22 が2.95 ms、v0.23 が1.33 ms でした。全回を Python の計算結果と照合しました。
+GCC 14.2.0、-O3 -fopenmp、OMP_NUM_THREADS=4、OMP_DYNAMIC=FALSE。両版の kernel に同じ examples/bounded.ax と parallel=True を指定し、400万件（0始まりの i に対して i % 257 − 128）を繰り返し集計しました。各20回の平均を実行順を交互に変えて12組測り、中央値は v0.22 が2.95 ms、v0.23 が1.33 ms でした。全回を Python の計算結果と照合しました。
 
 ctypes 呼び出しを含み、コンパイルや JSON 入出力を除きます。旧版では途中の乗算があふれる可能性を排除できず逐次実行でした。新版もこの件数の初回は逐次実行します。起動ごとに1回だけ実行する場合や、他の環境で同じ高速化を保証するものではありません。

@@ -3,19 +3,19 @@
 Python版の `i32` 引数で表した範囲の和を対象に、関数全体を入力区間ごとの多項式へ簡約する。既定の `auto` は従来どおり。試すにはリポジトリのルートで以下を実行する。
 
 ```sh
-python axiom.py check pattern.ax --mode discover --ir
-python axiom.py check misleading.ax --mode discover
-python axiom.py build cancellation.ax --mode discover
-echo 1000000000 | python axiom.py run cancellation.ax --mode discover
+python axiom.py check examples/pattern.ax --mode discover --ir
+python axiom.py check examples/misleading.ax --mode discover
+python axiom.py build examples/cancellation.ax --mode discover
+echo 1000000000 | python axiom.py run examples/cancellation.ax --mode discover
 ```
 
 ## 見つかる式
 
-[pattern.ax](../pattern.ax) は 1 から n までの整数をそれぞれ2倍して1を加え、合計する。n が1から5のとき出力は3、8、15、24、35。隣り合う値の差は5、7、9、11で、その差は2、2、2になる。これらの値からニュートンの前進差分で候補 n² + 2n を組み立てる。
+[examples/pattern.ax](../examples/pattern.ax) は 1 から n までの整数をそれぞれ2倍して1を加え、合計する。n が1から5のとき出力は3、8、15、24、35。隣り合う値の差は5、7、9、11で、その差は2、2、2になる。これらの値からニュートンの前進差分で候補 n² + 2n を組み立てる。
 
 n が0以下なら範囲は空になり、この候補をそのまま全域に広げると誤る。コンパイラは各範囲について上端が下端を超える境界を求め、符号付き32ビット整数の全域を分割する。負の入力を含むこの区間の答えは0になる。
 
-[cancellation.ax](../cancellation.ax) では、1〜n の二乗和から 0〜n−1 の二乗和を引く。各和を別々に計算する代わりに、結果全体から次の式を得る。
+[examples/cancellation.ax](../examples/cancellation.ax) では、1〜n の二乗和から 0〜n−1 の二乗和を引く。各和を別々に計算する代わりに、結果全体から次の式を得る。
 
 ```python
 def main(data):
@@ -31,7 +31,7 @@ def main(data):
 3. 候補と参照式の全係数が一致すれば、その区間で恒等的に等しい。係数が異なる場合、差の次数を d として最大 d+1 個の異なる整数を調べる。ゼロでない d 次多項式の根は最大 d 個なので、長い区間では反例が必ずある。短い区間では全入力を調べ、一致すればその区間に限って採用できる。
 4. 反例が出たら参照式の次数に応じて観測点を増やし、1回だけ再提案する。再検査で不一致が残れば、関数全体を従来の auto に戻す。
 
-[misleading.ax](../misleading.ax) の最初の5点はすべて0。それでも入力6で実際の答えは120になる。検査は最初の定数候補を棄却し、6点から5次式を再提案する。check の `rejected first candidate` 行で反例を確認できる。
+[examples/misleading.ax](../examples/misleading.ax) の最初の5点はすべて0。それでも入力6で実際の答えは120になる。検査は最初の定数候補を棄却し、6点から5次式を再提案する。check の `rejected first candidate` 行で反例を確認できる。
 
 ## 制約
 
@@ -42,13 +42,13 @@ def main(data):
 
 ## 実測
 
-`python bench_discovery.py` で [測定値](../discovery_results.csv) を再計測できる。Python 3.12.16 で7組の中央値を使用。コンパイルは構文解析済みの中間表現から関数を作る処理を各組10回、呼び出しは入力100万で各組10万回測り、1回あたりに換算した。プロセス起動とJSON処理は含まない。
+`python -m benchmarks.bench_discovery` で [測定値](../benchmarks/results/discovery_results.csv) を再計測できる。Python 3.12.16 で7組の中央値を使用。コンパイルは構文解析済みの中間表現から関数を作る処理を各組10回、呼び出しは入力100万で各組10万回測り、1回あたりに換算した。プロセス起動とJSON処理は含まない。
 
 | サンプル | コンパイル auto → discover | 呼び出し auto → discover |
 | --- | ---: | ---: |
-| pattern.ax | 615 → 1,534 µs | 281 → 100 ns |
-| squares.ax | 821 → 1,830 µs | 298 → 175 ns |
-| cancellation.ax | 776 → 1,593 µs | 572 → 78 ns |
-| misleading.ax | 887 → 2,026 µs | 346 → 223 ns |
+| examples/pattern.ax | 615 → 1,534 µs | 281 → 100 ns |
+| examples/squares.ax | 821 → 1,830 µs | 298 → 175 ns |
+| examples/cancellation.ax | 776 → 1,593 µs | 572 → 78 ns |
+| examples/misleading.ax | 887 → 2,026 µs | 346 → 223 ns |
 
-cancellation.ax の場合、この測定値では約1,650回の呼び出しで追加コンパイル時間を回収する計算になる。機器、入力、呼び出し方で変わる。
+examples/cancellation.ax の場合、この測定値では約1,650回の呼び出しで追加コンパイル時間を回収する計算になる。機器、入力、呼び出し方で変わる。

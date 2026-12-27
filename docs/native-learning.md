@@ -9,7 +9,7 @@
 Linux と GCC、OpenMP を使用する。下の例では同じ配列を12回送り、各回の選択を標準エラーに表示する。
 
 ```sh
-python axiom.py build positive.ax --target native --parallel --mode learn -o positive-learn
+python axiom.py build examples/positive.ax --target native --parallel --mode learn -o positive-learn
 python -c 'import json; row=json.dumps([3,-1]*262144); print((row+"\n")*12,end="")' | ./positive-learn --stream --stats
 ```
 
@@ -37,7 +37,7 @@ python -c 'import json; row=json.dumps([3,-1]*262144); print((row+"\n")*12,end="
 
 ## 実験と限界
 
-`python bench_learning.py` で [比較表](../learning_results.csv) を再計測できる。Linux x86-64、GCC 14.2、OpenMPが認識したCPU数は9。positive.ax の同じ配列を128回計算し、実行順を入れ替えた6試行の中央値を採った。各試行は履歴なしで開始し、各回の結果を参照値と照合した。時間には探索・選択・計測・更新を含み、プロセス起動、入力準備、JSON処理、正解照合は除く。CSV末尾5列は学習版の6試行分の選択回数の合計。
+`python -m benchmarks.bench_learning` で [比較表](../benchmarks/results/learning_results.csv) を再計測できる。Linux x86-64、GCC 14.2、OpenMPが認識したCPU数は9。examples/positive.ax の同じ配列を128回計算し、実行順を入れ替えた6試行の中央値を採った。各試行は履歴なしで開始し、各回の結果を参照値と照合した。時間には探索・選択・計測・更新を含み、プロセス起動、入力準備、JSON処理、正解照合は除く。CSV末尾5列は学習版の6試行分の選択回数の合計。
 
 | 入力件数 | 固定ルールの総時間 | 学習版の総時間 |
 | ---: | ---: | ---: |

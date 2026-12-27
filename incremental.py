@@ -8,9 +8,9 @@ import re
 import sys
 
 from axiom import emit
-from frontend import build_ir, parse_body, parse_ir
-from lexer import compiler_line, symbols
-from signatures import Reader, read_table
+from src.frontend import build_ir, parse_body, parse_ir
+from src.lexer import compiler_line, symbols
+from src.signatures import Reader, read_table
 
 
 @dataclass(frozen=True)

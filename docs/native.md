@@ -5,12 +5,12 @@ Linux x86-64、Python 3.12.16、GCC 14.2.0 で検証。ビルドには C11 と G
 ## 再現手順
 
 ```sh
-python axiom.py build positive.ax --target native -o positive
+python axiom.py build examples/positive.ax --target native -o positive
 echo '[-2,0,3,4]' | ./positive
-python axiom.py build positive.ax --target c > positive.c
+python axiom.py build examples/positive.ax --target c > positive.c
 cc -std=c11 -O3 -fopt-info-vec-optimized positive.c -o positive-gcc
 python -m unittest -v
-python bench_native.py
+python -m benchmarks.bench_native
 ```
 
 出力は `14`。最初のビルドは既存の出力先を上書きしない。再ビルド時は新しい名前を使う。C出力とGCCによる手動ビルドはコードと最適化の確認用。通常のビルドには `-std=c11 -O3` を使う。上の最適化レポート用オプションはGCC向け。
@@ -26,11 +26,11 @@ python bench_native.py
 
 v0.23 からは [各段階の値域](bounds.md) を追跡する。64ビットに収まると証明できない演算は実行時に検査する。入力件数と上限から全ての部分和が範囲内だと分かる場合だけ加算ごとの検査を省く。判定は除算で求めた件数と比較するため、判定自体で桁あふれしない。
 
-先頭の filter の後に乗算と絞り込みしか続かない場合、除外した値を0に置き換えても合計は変わらない。この変換で positive.ax はGCCの最適化レポート上、16バイト幅でベクトル化された。加減算が後続する場合は除外した要素の計算を打ち切る。ベクトル化の有無は対象CPU、式、コンパイラに依存する。
+先頭の filter の後に乗算と絞り込みしか続かない場合、除外した値を0に置き換えても合計は変わらない。この変換で examples/positive.ax はGCCの最適化レポート上、16バイト幅でベクトル化された。加減算が後続する場合は除外した要素の計算を打ち切る。ベクトル化の有無は対象CPU、式、コンパイラに依存する。
 
 ## 計測結果
 
-[測定値](../native_results.csv) は乱数シード42で作った符号付き32ビット整数列を使い、同じ positive.ax から生成した2方式の結果を参照値と照合した。順番を入れ替えた10回の中央値。ビルド時間は含まない。
+[測定値](../benchmarks/results/native_results.csv) は乱数シード42で作った符号付き32ビット整数列を使い、同じ examples/positive.ax から生成した2方式の結果を参照値と照合した。順番を入れ替えた10回の中央値。ビルド時間は含まない。
 
 | 65,536件 | Python | ネイティブ |
 | --- | ---: | ---: |

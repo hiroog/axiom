@@ -20,7 +20,7 @@ JSONには形式識別子、take 件数、しきい値、各区分のサイズ�
 
 ## 旧方式との比較
 
-`python bench_online.py > adaptive_results.csv` で再計測できる。Python 3.12.16、[従来と同じ6段階](online.md)で3シードを使用。periodic は同じ実装に旧版の32回ごとの探索規則を適用した比較対象。両方式とも履歴なしで開始し、各シード内で768回連続実行。ファイル入出力は含まない。
+`python -m benchmarks.bench_online > benchmarks/results/adaptive_results.csv` で再計測できる。Python 3.12.16、[従来と同じ6段階](online.md)で3シードを使用。periodic は同じ実装に旧版の32回ごとの探索規則を適用した比較対象。両方式とも履歴なしで開始し、各シード内で768回連続実行。ファイル入出力は含まない。
 
 | 指標（3試行の中央値） | periodic | learn |
 | --- | ---: | ---: |

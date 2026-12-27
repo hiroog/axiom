@@ -1,6 +1,6 @@
 # 変数と計算式をトークンから読む
 
-[expressions.ax](../expressions.ax) はすべての数を足し、正の数の合計を2倍して加えます。
+[examples/expressions.ax](../examples/expressions.ax) はすべての数を足し、正の数の合計を2倍して加えます。
 
 ```axiom
 fn score(data: [i32]) -> int {
@@ -11,9 +11,9 @@ fn score(data: [i32]) -> int {
 ```
 
 ```sh
-echo '[-2,3,4]' | python axiom.py run expressions.ax
-python axiom.py check expressions.ax --ir
-python axiom.py build expressions.ax
+echo '[-2,3,4]' | python axiom.py run examples/expressions.ax
+python axiom.py check examples/expressions.ax --ir
+python axiom.py build examples/expressions.ax
 ```
 
 この入力では total が5、bonus が7です。括弧の位置で次のように答えが変わります。
@@ -46,6 +46,6 @@ auto は2つの合計を同じループで計算します。また `(data.sum() 
 
 ## 検証とコスト
 
-`python -m unittest test_expressions` で優先順位、位置付きのエラー、改行、関数呼び出し、集計の共有、出力順、乱数で生成した式を確認できます。既存の19本で v0.20 と auto の生成コードを比較し、先頭行のバージョン以外が一致しました。
+`python -m unittest tests.test_expressions` で優先順位、位置付きのエラー、改行、関数呼び出し、集計の共有、出力順、乱数で生成した式を確認できます。既存の19本で v0.20 と auto の生成コードを比較し、先頭行のバージョン以外が一致しました。
 
 Python 3.12.16 で読み込み済みの19本をまとめて解析した一例では、v0.20 の1.26 msに対し、v0.21 は2.37 msでした。100回の平均を7組測った中央値です。通常のコンパイルでは本体のトークンも保持し、一部の式は専用パーサーで読み直します。見出しだけを取り出す `signatures` は引き続き本体のトークンを保持しません。

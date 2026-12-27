@@ -3,15 +3,15 @@
 Linux、GCC 14.2.0、OpenMP で検証。Python版のコンパイラから生成するCコードと実行ファイルで利用できる。従来のビルドにはOpenMP不要。
 
 ```sh
-python axiom.py build positive.ax --target native --parallel -o positive-omp
+python axiom.py build examples/positive.ax --target native --parallel -o positive-omp
 echo '[-2,0,3,4]' | ./positive-omp
-python axiom.py build positive.ax --target c --parallel > positive-omp.c
+python axiom.py build examples/positive.ax --target c --parallel > positive-omp.c
 cc -std=c11 -O3 -fopenmp -fopt-info-vec-optimized positive-omp.c -o positive-report
 python -m unittest
-python bench_parallel.py
+python -m benchmarks.bench_parallel
 ```
 
-小さい例は1スレッドで14を返す。GCCの最適化レポートでは positive.ax の逐次・並列の各ループで16バイト幅のベクトル化を確認した。対象CPUや式で結果は変わる。実行ファイルにはOpenMPランタイムが必要。
+小さい例は1スレッドで14を返す。GCCの最適化レポートでは examples/positive.ax の逐次・並列の各ループで16バイト幅のベクトル化を確認した。対象CPUや式で結果は変わる。実行ファイルにはOpenMPランタイムが必要。
 
 ## 方式の決定
 
@@ -24,7 +24,7 @@ python bench_parallel.py
 
 ## 参考実測
 
-[全7条件のCSV](../parallel_results.csv)。OpenMPが報告するCPU数は9、上限4スレッド。従来の最適化済み逐次版と比較した。各件数で方式の順番を交互に入れ替えて各10プロセスを起動し、同じ疑似乱数列に対して初回の時間と続く16回の平均を計測。表はそれぞれ10試行の中央値。各結果を別計算した正解と照合した。コンパイル、起動、入力準備、JSON入出力は含まない。
+[全7条件のCSV](../benchmarks/results/parallel_results.csv)。OpenMPが報告するCPU数は9、上限4スレッド。従来の最適化済み逐次版と比較した。各件数で方式の順番を交互に入れ替えて各10プロセスを起動し、同じ疑似乱数列に対して初回の時間と続く16回の平均を計測。表はそれぞれ10試行の中央値。各結果を別計算した正解と照合した。コンパイル、起動、入力準備、JSON入出力は含まない。
 
 | 件数 | 初回 逐次 → 自動（µs） | 反復 逐次 → 自動（µs） |
 | ---: | ---: | ---: |

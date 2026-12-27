@@ -1,6 +1,6 @@
 # v0.3　配列処理のループ融合
 
-[positive.ax](../positive.ax) は正の要素だけを2倍して合計する。入力が `[-2, 0, 3, 4]` なら結果は整数の `14` になる。
+[examples/positive.ax](../examples/positive.ax) は正の要素だけを2倍して合計する。入力が `[-2, 0, 3, 4]` なら結果は整数の `14` になる。
 
 ## 対応する式
 
@@ -32,7 +32,7 @@ def main(data):
 
 ## 測定
 
-`python axiom.py bench positive.ax` で再測定できる。[全9条件のCSV](../fusion_results.csv) はPython 3.12.16、乱数シード42の参考値。実行順を交互に入れ替えた10回の測定の中央値を使った。入力作成、コンパイル、入出力、型検査は除外した。追加メモリは時間測定とは別に各関数を1回呼び、tracemallocで追跡したPythonの割り当てのピークを記録した。プロセス全体の使用量とは異なる。
+`python axiom.py bench examples/positive.ax` で再測定できる。[全9条件のCSV](../benchmarks/results/fusion_results.csv) はPython 3.12.16、乱数シード42の参考値。実行順を交互に入れ替えた10回の測定の中央値を使った。入力作成、コンパイル、入出力、型検査は除外した。追加メモリは時間測定とは別に各関数を1回呼び、tracemallocで追跡したPythonの割り当てのピークを記録した。プロセス全体の使用量とは異なる。
 
 | 入力 | 段階別 | 融合 | 追加メモリ（段階別 → 融合） |
 | --- | ---: | ---: | ---: |

@@ -1,6 +1,6 @@
 # 関数に分けても、配列は一度だけ読む
 
-[functions.ax](../functions.ax) では、正の数の合計と、正の数を2倍した合計を足します。
+[examples/functions.ax](../examples/functions.ax) では、正の数の合計と、正の数を2倍した合計を足します。
 
 ```axiom
 fn positives(xs: [i32]) -> [i32] {
@@ -21,9 +21,9 @@ fn main(data: [i32]) -> int {
 ```
 
 ```sh
-echo '[-2,3,4]' | python axiom.py run functions.ax
-python axiom.py check functions.ax --ir
-python axiom.py build functions.ax
+echo '[-2,3,4]' | python axiom.py run examples/functions.ax
+python axiom.py check examples/functions.ax --ir
+python axiom.py build examples/functions.ax
 ```
 
 答えは 7 + 14 = 21 です。中間表現では `filter` が1つだけになり、2つの合計が同じ値を参照します。Python の auto が出力する計算部分は次のとおりです。
@@ -39,7 +39,7 @@ def main(data):
     return v5
 ```
 
-各要素で比較と加算を最大1回ずつ行い、最後に合計を2倍します。[単一関数で書いた例](../shared.ax) と生成コードが一致します。この変換は、Python 版で整数演算が厳密であることを利用しています。
+各要素で比較と加算を最大1回ずつ行い、最後に合計を2倍します。[単一関数で書いた例](../examples/shared.ax) と生成コードが一致します。この変換は、Python 版で整数演算が厳密であることを利用しています。
 
 ## 書き方と制限
 
@@ -53,4 +53,4 @@ def main(data):
 
 ## コンパイラ自身での使用
 
-[探索上限の計算](../search_budget.ax) を、成功に点を付ける award と、各回の点を調整して合計する main に分けました。`python bootstrap.py --check` で、分割前から使っている生成ファイルと再生成結果が一致することを確認できます。`python -m unittest test_functions test_budget` では関数展開と探索上限の両方を検査します。
+[探索上限の計算](../bootstrap/search_budget.ax) を、成功に点を付ける award と、各回の点を調整して合計する main に分けました。`python bootstrap.py --check` で、分割前から使っている生成ファイルと再生成結果が一致することを確認できます。`python -m unittest tests.test_functions tests.test_budget` では関数展開と探索上限の両方を検査します。

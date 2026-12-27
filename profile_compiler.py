@@ -6,9 +6,9 @@ from statistics import median
 from time import perf_counter_ns
 
 from axiom import emit, lower_python, package_python
-from lexer import compiler_tokens, symbols
-from signatures import signatures
-from frontend import build_ir, parse_ir, read_declarations
+from src.lexer import compiler_tokens, symbols
+from src.signatures import signatures
+from src.frontend import build_ir, parse_ir, read_declarations
 
 STAGES = ('declarations', 'bodies', 'optimize', 'lower', 'package')
 SPLIT = ('lex', 'signatures', *STAGES[1:])

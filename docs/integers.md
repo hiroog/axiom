@@ -16,7 +16,7 @@
 
 ## 途中の値を作らずに済む例
 
-[exact.ax](../exact.ax) では、連続する2つの整数の二乗の差を求める。
+[examples/exact.ax](../examples/exact.ax) では、連続する2つの整数の二乗の差を求める。
 
 ```axiom
 fn square(x: int) -> int {
@@ -30,10 +30,10 @@ fn main(n: int) -> int {
 ```
 
 ```sh
-echo 1000000000000000000000000000000 | python axiom.py run exact.ax
-python axiom.py check exact.ax --ir
-python axiom.py build exact.ax --mode staged
-python axiom.py build exact.ax --mode auto
+echo 1000000000000000000000000000000 | python axiom.py run examples/exact.ax
+python axiom.py check examples/exact.ax --ir
+python axiom.py build examples/exact.ax --mode staged
+python axiom.py build examples/exact.ax --mode auto
 ```
 
 数学的には (n + 1)² − n² = 2n + 1。入力が 10³⁰ なら答えは 2000000000000000000000000000001。staged は両方の二乗を計算する。auto は関数の展開後に係数を厳密に計算し、次の式を生成する。
@@ -59,14 +59,14 @@ C 出力とネイティブ実行ファイルの対象は、[従来の副作用�
 
 1. 範囲を証明できる入力では従来の64ビットの高速なループを使う。それ以外は64ビット演算の桁あふれを検出する。
 2. 途中の map または部分和が収まらなければ、生成されたドライバーは対象の入力を正確に計算し直す。v0.28 からは [逐次版でブロック単位](blocks.md)、並列版でレコード単位になる。対象が純粋な集計なので、再計算で表示や書き込みは重複しない。再計算には追加の時間とメモリが必要になる。
-3. [多倍長処理](../wide.c) は符号と10⁹進の桁列で表す。入力と各定数の絶対値は2³¹以下であり、入力に2桁、各 map に最大2桁を確保すれば足りる。合計には配列長の型のビット数を29で割って切り上げた桁数を追加する。10⁹ は2²⁹より大きい。生成されたプログラムに多倍長用の外部ライブラリは不要。
+3. [多倍長処理](../c_templates/wide.c) は符号と10⁹進の桁列で表す。入力と各定数の絶対値は2³¹以下であり、入力に2桁、各 map に最大2桁を確保すれば足りる。合計には配列長の型のビット数を29で割って切り上げた桁数を追加する。10⁹ は2²⁹より大きい。生成されたプログラムに多倍長用の外部ライブラリは不要。
 
 低水準の C 関数 axiom_sum は従来の int64_t 出力契約を保つ。直接呼ぶ場合は戻り値を確認する。0 の場合に多倍長で再計算して十進出力するのは生成された実行ファイルのドライバーである。
 
 ## 確認方法
 
 ```sh
-python -m unittest test_integers test_native test_parallel
+python -m unittest tests.test_integers tests.test_native tests.test_parallel
 python bootstrap.py --check
 ```
 

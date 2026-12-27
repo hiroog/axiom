@@ -2,11 +2,11 @@
 
 ## 名前をつけてもループは一つ
 
-[bindings.ax](../bindings.ax) は正の値を2倍して集計する。[positive.ax](../positive.ax) と同じ計算で、PythonとCのどちらでも変数を挟んだ版と直接つないだ版の生成コードが一致する。
+[examples/bindings.ax](../examples/bindings.ax) は正の値を2倍して集計する。[examples/positive.ax](../examples/positive.ax) と同じ計算で、PythonとCのどちらでも変数を挟んだ版と直接つないだ版の生成コードが一致する。
 
 ```sh
-python axiom.py check bindings.ax --ir
-python axiom.py build bindings.ax --target native --parallel --mode learn -o bindings-demo
+python axiom.py check examples/bindings.ax --ir
+python axiom.py build examples/bindings.ax --target native --parallel --mode learn -o bindings-demo
 echo '[-1,2,3]' | ./bindings-demo
 ```
 
@@ -41,13 +41,13 @@ fn shared(data: [i32]) {
 }
 ```
 
-[shared.ax](../shared.ax) に `[-1,2,3]` を渡すと結果は15。正の要素の合計5を一度求め、ループの外で2倍して10を得る。整数計算が厳密なPython版で、同じ配列の合計が必要であり、定数倍の直後に集計する場合に適用する。別の処理で2倍後の各要素も使う場合、その処理に必要な乗算は残す。
+[examples/shared.ax](../examples/shared.ax) に `[-1,2,3]` を渡すと結果は15。正の要素の合計5を一度求め、ループの外で2倍して10を得る。整数計算が厳密なPython版で、同じ配列の合計が必要であり、定数倍の直後に集計する場合に適用する。別の処理で2倍後の各要素も使う場合、その処理に必要な乗算は残す。
 
 複数の集計に異なる条件がある場合は、それぞれの条件に合う要素だけを加算する。共通のフィルタを通らなかった要素はまとめて飛ばせる。片方だけに必要な条件はもう片方に影響しない。trace や sort/take が残る分岐は段階別に実行する。
 
 ## 測定
 
-`python axiom.py bench shared.ax` をPython 3.12.16で実行した。[全9条件](../shared_results.csv) は [v0.3と同じ計測方法](fusion.md) で、入力準備や入出力を除いた10回の中央値。追加メモリは tracemalloc による別計測。
+`python axiom.py bench examples/shared.ax` をPython 3.12.16で実行した。[全9条件](../benchmarks/results/shared_results.csv) は [v0.3と同じ計測方法](fusion.md) で、入力準備や入出力を除いた10回の中央値。追加メモリは tracemalloc による別計測。
 
 | 65,536件 | 段階別 | 融合・集計再利用 | 追加メモリ（段階別 → 最適化後） |
 | --- | ---: | ---: | ---: |

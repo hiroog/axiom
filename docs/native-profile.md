@@ -5,7 +5,7 @@ Linux と GCC、OpenMP で検証した実験機能。通常の逐次ビルドと
 ## 履歴を再利用する
 
 ```sh
-python axiom.py build positive.ax --target native --parallel --mode learn -o positive-learn
+python axiom.py build examples/positive.ax --target native --parallel --mode learn -o positive-learn
 python -c 'print(("[1"+",2"*4095+"]\n")*32,end="")' | ./positive-learn --stream --stats --profile demo.axprof
 python -c 'print("[1"+",2"*4095+"]")' | ./positive-learn --stats --profile demo.axprof
 ```
@@ -39,11 +39,11 @@ python -c 'print("[1"+",2"*4095+"]")' | ./positive-learn --stats --profile demo.
 
 ## 実測
 
-Linux x86-64、GCC 14.2、OpenMPの認識CPU数9。いずれも positive.ax を使用し、出力を参照値と照合した。
+Linux x86-64、GCC 14.2、OpenMPの認識CPU数9。いずれも examples/positive.ax を使用し、出力を参照値と照合した。
 
 ### 計算部分
 
-`python bench_learning.py` で、128回分の合計を6試行の中央値で比較した。[全測定値](../learning_v08.csv) は選択・計測・探索を含む。履歴なしで開始し、プロセス起動や入出力は除いた。
+`python -m benchmarks.bench_learning` で、128回分の合計を6試行の中央値で比較した。[全測定値](../benchmarks/results/learning_v08.csv) は選択・計測・探索を含む。履歴なしで開始し、プロセス起動や入出力は除いた。
 
 | 件数 | 固定ルール | 学習 |
 | ---: | ---: | ---: |
@@ -55,7 +55,7 @@ Linux x86-64、GCC 14.2、OpenMPの認識CPU数9。いずれも positive.ax を�
 
 ### 起動・入出力込み
 
-`python bench_profile.py` で、同一入力を48回処理して保存した履歴を毎回復元し、別プロセスで実行。学習済み履歴の準備は除き、読み込み、正常終了時の書き込み、JSON処理、起動は含めた。[全測定値](../profile_results.csv) は各方式6試行の中央値。
+`python -m benchmarks.bench_profile` で、同一入力を48回処理して保存した履歴を毎回復元し、別プロセスで実行。学習済み履歴の準備は除き、読み込み、正常終了時の書き込み、JSON処理、起動は含めた。[全測定値](../benchmarks/results/profile_results.csv) は各方式6試行の中央値。
 
 | 件数 × 配列数 | 固定ルール | 新規学習 | 履歴から再開 |
 | ---: | ---: | ---: | ---: |

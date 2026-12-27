@@ -1,7 +1,7 @@
 # v0.28　読みながら集計するネイティブ逐次版
 
 ```sh
-python axiom.py build affine.ax --target native -o score
+python axiom.py build examples/affine.ax --target native -o score
 printf '[1,2,3]\n[]\n' | ./score --stream
 ```
 
@@ -20,8 +20,8 @@ printf '[1,2,3]\n[]\n' | ./score --stream
 
 | 例 | v0.27 | v0.28 |
 | --- | ---: | ---: |
-| [affine.ax](../affine.ax) | 16 MiB | 64 KiB |
-| [balance.ax](../balance.ax) | 16 MiB | 0 |
-| [inverse.ax](../inverse.ax) | 16 MiB | 0 |
+| [examples/affine.ax](../examples/affine.ax) | 16 MiB | 64 KiB |
+| [examples/balance.ax](../examples/balance.ax) | 16 MiB | 0 |
+| [examples/inverse.ax](../examples/inverse.ax) | 16 MiB | 0 |
 
 この値は入力配列用の最大確保要求です。プロセス全体では標準入出力、プログラム、必要な場合の多倍長用領域などもメモリを使います。計算を省略できても入力全体の構文と i32 の範囲は検査します。

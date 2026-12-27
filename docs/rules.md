@@ -4,8 +4,8 @@
 
 | 入力が3のとき | 足す数 | 合計 |
 | --- | --- | --- |
-| [pattern.ax](../pattern.ax) は 1, 2, 3 をそれぞれ 2倍して1を加える | 3, 5, 7 | 15 |
-| [pattern_alt.ax](../pattern_alt.ax) は 0, 1, 2 をそれぞれ 2倍して3を加える | 3, 5, 7 | 15 |
+| [examples/pattern.ax](../examples/pattern.ax) は 1, 2, 3 をそれぞれ 2倍して1を加える | 3, 5, 7 | 15 |
+| [examples/pattern_alt.ax](../examples/pattern_alt.ax) は 0, 1, 2 をそれぞれ 2倍して3を加える | 3, 5, 7 | 15 |
 
 どちらも入力が正なら n² + 2n、0以下なら空の和で0です。Axiom はこの2つの式を保存できます。
 
@@ -14,9 +14,9 @@
 リポジトリのルートで、未使用のファイル名を指定します。
 
 ```sh
-python axiom.py check pattern.ax --mode discover --rules demo.axiom-rules.json
-python axiom.py check pattern_alt.ax --mode discover --rules demo.axiom-rules.json
-echo 10 | python axiom.py run pattern_alt.ax --mode discover --rules demo.axiom-rules.json
+python axiom.py check examples/pattern.ax --mode discover --rules demo.axiom-rules.json
+python axiom.py check examples/pattern_alt.ax --mode discover --rules demo.axiom-rules.json
+echo 10 | python axiom.py run examples/pattern_alt.ax --mode discover --rules demo.axiom-rules.json
 ```
 
 初回は各区間で5点ずつ調べます。2回目は両区間に `reused rule (0 samples)` と `verified (identity)` が表示されます。最後の結果は120です。`build` でも同じ指定ができ、生成した Python ファイルは単独で動きます。
@@ -30,15 +30,15 @@ echo 10 | python axiom.py run pattern_alt.ax --mode discover --rules demo.axiom-
 
 ## どれだけ時間が変わるか（v0.13 で測定）
 
-`python bench_rules.py` で計測できます。Python 3.12.16、解析済みのプログラムを関数にする時間です。ファイルの読み書きを含み、Python の起動とソースの解析は含みません。20回の平均を7組取り、中央値を示します。単位はミリ秒です。
+`python -m benchmarks.bench_rules` で計測できます。Python 3.12.16、解析済みのプログラムを関数にする時間です。ファイルの読み書きを含み、Python の起動とソースの解析は含みません。20回の平均を7組取り、中央値を示します。単位はミリ秒です。
 
 | 対象 | auto | discover 保存なし | 初回保存 | 再利用 |
 | --- | ---: | ---: | ---: | ---: |
-| pattern_alt.ax | 0.77 | 1.53 | 1.68 | 1.01 |
-| squares.ax | 0.73 | 1.67 | 1.84 | 0.93 |
-| cancellation.ax | 0.92 | 1.99 | 2.12 | 1.02 |
-| misleading.ax | 0.80 | 1.99 | 2.32 | 0.98 |
+| examples/pattern_alt.ax | 0.77 | 1.53 | 1.68 | 1.01 |
+| examples/squares.ax | 0.73 | 1.67 | 1.84 | 0.93 |
+| examples/cancellation.ax | 0.92 | 1.99 | 2.12 | 1.02 |
+| examples/misleading.ax | 0.80 | 1.99 | 2.32 | 0.98 |
 
-1行目は pattern.ax から再利用し、他の行は同じプログラムから再利用しました。[実測値のCSV](../rules_results.csv) も参照してください。
+1行目は examples/pattern.ax から再利用し、他の行は同じプログラムから再利用しました。[実測値のCSV](../benchmarks/results/rules_results.csv) も参照してください。
 
 今回は保存なしの discover に比べて再利用時に約34〜51%短縮しました。初回保存には追加の時間がかかり、4例とも通常の auto が最短です。検証時点で照合用の式は導出済みなので、今後はその式を直接出力する方法とも比較する必要があります。今回の短縮はコンパイル時に限られます。

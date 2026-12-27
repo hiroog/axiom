@@ -1,13 +1,13 @@
 # v0.10　等差数列の和を直接求める
 
-[triangular.ax](../triangular.ax) は入力としてJSON整数を1個受け取る。従来の配列入力も引き続き使える。今回の範囲式は Python 版に限定し、符号付き32ビット整数を入力した後は多倍長整数で計算する。
+[examples/triangular.ax](../examples/triangular.ax) は入力としてJSON整数を1個受け取る。従来の配列入力も引き続き使える。今回の範囲式は Python 版に限定し、符号付き32ビット整数を入力した後は多倍長整数で計算する。
 
 ```sh
-echo 1000000000 | python axiom.py run triangular.ax
-echo 10 | python axiom.py run triangular.ax --mode staged
-python axiom.py check range_shared.ax --ir
-python axiom.py build range_shared.ax
-python axiom.py bench triangular.ax
+echo 1000000000 | python axiom.py run examples/triangular.ax
+echo 10 | python axiom.py run examples/triangular.ax --mode staged
+python axiom.py check examples/range_shared.ax --ir
+python axiom.py build examples/range_shared.ax
+python axiom.py bench examples/triangular.ax
 ```
 
 ## 何を省くか
@@ -20,7 +20,7 @@ s = m * (lo + hi - 1) // 2
 
 件数が奇数なら両端の和が偶数なので、必ず割り切れる。入力が i32 の最大値でも n + 1 は多倍長整数として計算する。
 
-[range_shared.ax](../range_shared.ax) では同じ範囲を2倍した合計と3倍した合計を足す。各要素への処理を `a*x + b` の形で追跡すると、合計は `a*s + b*m` になる。同じ範囲に対する合計の加減算では係数をまとめられる。この例で生成される計算は以下の通り。
+[examples/range_shared.ax](../examples/range_shared.ax) では同じ範囲を2倍した合計と3倍した合計を足す。各要素への処理を `a*x + b` の形で追跡すると、合計は `a*s + b*m` になる。同じ範囲に対する合計の加減算では係数をまとめられる。この例で生成される計算は以下の通り。
 
 ```python
 def main(data):
@@ -46,7 +46,7 @@ Python 3.12.16 で各方式の結果を照合した後、関数呼び出し1回�
 
 | 100万件 | 要素ごとに計算 | 式で直接計算 |
 | --- | ---: | ---: |
-| [1からnまでの合計](../triangular_results.csv) | 35.08 ms | 0.240 µs |
-| [2倍した合計と3倍した合計の和](../range_shared_results.csv) | 87.49 ms | 0.229 µs |
+| [1からnまでの合計](../benchmarks/results/triangular_results.csv) | 35.08 ms | 0.240 µs |
+| [2倍した合計と3倍した合計の和](../benchmarks/results/range_shared_results.csv) | 87.49 ms | 0.229 µs |
 
 範囲の長さに比例していた反復が消える。固定の式で演算の回数は一定だが、多倍長整数の演算コストは値の桁数にも依存する。

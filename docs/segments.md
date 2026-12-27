@@ -1,15 +1,15 @@
 # v0.27　複数の合計を入力の区間ごとにまとめる
 
 ```sh
-python axiom.py check balance.ax --ir
-python axiom.py build balance.ax
-python axiom.py build split.ax
-echo '[3,4,7]' | python axiom.py run balance.ax
+python axiom.py check examples/balance.ax --ir
+python axiom.py build examples/balance.ax
+python axiom.py build examples/split.ax
+echo '[3,4,7]' | python axiom.py run examples/balance.ax
 ```
 
-[balance.ax](../balance.ax) は同じ配列で「3倍して5を足した値の合計」から「3倍した値の合計」を引きます。どの要素も差は5なので、答えは `len(data) * 5` です。上の例では15になります。空配列でも0です。
+[examples/balance.ax](../examples/balance.ax) は同じ配列で「3倍して5を足した値の合計」から「3倍した値の合計」を引きます。どの要素も差は5なので、答えは `len(data) * 5` です。上の例では15になります。空配列でも0です。
 
-[split.ax](../split.ax) は2倍した値が11未満の組と、元の値が6以上の組の合計を足します。前者は整数では5以下と同じです。2組が重ならず全入力を覆い、どちらも寄与は2倍なので、`sum(data) * 2` にまとめられます。
+[examples/split.ax](../examples/split.ax) は2倍した値が11未満の組と、元の値が6以上の組の合計を足します。前者は整数では5以下と同じです。2組が重ならず全入力を覆い、どちらも寄与は2倍なので、`sum(data) * 2` にまとめられます。
 
 ## 証明の流れ
 
@@ -28,8 +28,8 @@ Python 3.12.16、100万件、0始まりの i に対して i % 257 − 128。生�
 
 | 入力 | v0.26 | v0.27 |
 | --- | ---: | ---: |
-| balance.ax | 97.06 ms | 約3 µs |
-| split.ax | 93.75 ms | 7.94 ms |
-| expressions.ax | 61.71 ms | 47.00 ms |
+| examples/balance.ax | 97.06 ms | 約3 µs |
+| examples/split.ax | 93.75 ms | 7.94 ms |
+| examples/expressions.ax | 61.71 ms | 47.00 ms |
 
-balance.ax は配列長だけ参照するため、短時間の計測は呼び出しや時計の影響を強く受けます。入力は既にメモリ上にあります。JSON の読み取り、要素の検証、起動は測定外です。
+examples/balance.ax は配列長だけ参照するため、短時間の計測は呼び出しや時計の影響を強く受けます。入力は既にメモリ上にあります。JSON の読み取り、要素の検証、起動は測定外です。

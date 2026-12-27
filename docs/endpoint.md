@@ -1,10 +1,10 @@
 # v0.32　Axiom で値域の両端を計算する
 
-[endpoint.ax](../endpoint.ax) は、元の区間 [lo, hi] に scale × x + offset を適用したときの端点を返します。最後の引数が0なら下限、1なら上限を求めます。呼び出し側で lo ≤ hi を保証します。
+[bootstrap/endpoint.ax](../bootstrap/endpoint.ax) は、元の区間 [lo, hi] に scale × x + offset を適用したときの端点を返します。最後の引数が0なら下限、1なら上限を求めます。呼び出し側で lo ≤ hi を保証します。
 
 ```sh
-printf '[-3,7,-4,2,0]\n[-3,7,-4,2,1]\n' | python axiom.py run endpoint.ax --stream
-python axiom.py check endpoint.ax --ir
+printf '[-3,7,-4,2,0]\n[-3,7,-4,2,1]\n' | python axiom.py run bootstrap/endpoint.ax --stream
+python axiom.py check bootstrap/endpoint.ax --ir
 python bootstrap.py --check
 ```
 
@@ -28,7 +28,7 @@ fn main(x: int, y: int) -> int {
 
 ## コンパイラでの使用
 
-[値域解析](../bounds.py) は加算を (1, k)、減算を (1, −k)、乗算を (k, 0) の倍率と定数項に直し、[生成した関数](../_endpoint.py) で両端を計算します。元の区間の同じ2端点を両方の計算に使います。途中の結果には任意精度の int を使い、v0.33 からは [Axiom で書いた区間判定](interval_fit.md) が符号付き64ビットの範囲と比較します。フィルターの絞り込みは Python 側です。
+[値域解析](../src/bounds.py) は加算を (1, k)、減算を (1, −k)、乗算を (k, 0) の倍率と定数項に直し、[生成した関数](../src/_endpoint.py) で両端を計算します。元の区間の同じ2端点を両方の計算に使います。途中の結果には任意精度の int を使い、v0.33 からは [Axiom で書いた区間判定](interval_fit.md) が符号付き64ビットの範囲と比較します。フィルターの絞り込みは Python 側です。
 
 初回のビルドでは2端点を別々に変換し、小さい順に並べる参照実装を使います。再生成時には i32・64ビットの境界を含む1,960ケースを照合します。小区間内の全ての整数を調べて最小・最大を比較するテストもあります。
 

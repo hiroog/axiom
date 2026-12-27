@@ -1,6 +1,6 @@
 # if と else で整数を選ぶ
 
-[conditions.ax](../conditions.ax) は正の入力を二乗し、0以下なら0を返します。最適化を観察するため、内側に矛盾した判定を一つ入れました。
+[examples/conditions.ax](../examples/conditions.ax) は正の入力を二乗し、0以下なら0を返します。最適化を観察するため、内側に矛盾した判定を一つ入れました。
 
 ```axiom
 fn positive_square(n: i32) -> int {
@@ -13,10 +13,10 @@ fn positive_square(n: i32) -> int {
 ```
 
 ```sh
-echo 4 | python axiom.py run conditions.ax
-python axiom.py check conditions.ax --ir
-python axiom.py build conditions.ax --mode staged
-python axiom.py build conditions.ax --mode auto
+echo 4 | python axiom.py run examples/conditions.ax
+python axiom.py check examples/conditions.ax --ir
+python axiom.py build examples/conditions.ax --mode staged
+python axiom.py build examples/conditions.ax --mode auto
 ```
 
 答えは16です。`staged` では2つの条件をそのまま残します。`auto` では外側の条件が真なら n は1以上なので、内側の `n <= 0` を省けます。生成された Python の計算部分は次のとおりです。
@@ -46,7 +46,7 @@ fn sign(xs: [i32]) -> int {
 - auto は同じ値について、通過した条件から下限・上限・除外された整数を記録します。必ず真か偽になる条件と、両側で同じ式を返す条件を消します。v0.34 では変数どうしの比較も同じ枝の中で組み合わせます。
 - discover は i32 入力への比較を境界として区間を分け、元の条件に従って各区間の式を検証します。隣接する区間の検証済み係数が等しければ、生成時に境界を省きます。例えば `if n < 0 { n + n } else { 2 * n }` は全域で 2n です。変数どうしの比較や、合計などの計算結果が条件の場合は通常の auto に戻ります。
 
-`python -m unittest test_conditions` で、6種類の比較の組み合わせ、i32 の両端、合計値、関数展開、表示順序、到達しない枝のエラーを検査できます。
+`python -m unittest tests.test_conditions` で、6種類の比較の組み合わせ、i32 の両端、合計値、関数展開、表示順序、到達しない枝のエラーを検査できます。
 
 ## 比較の推移律
 
@@ -66,16 +66,16 @@ fn choose(a: int, b: int, c: int) {
 
 各枝にはその枝で成立する条件だけを渡します。else 側では条件を反転します。v0.34 では順序の解析範囲は1つの条件式の中です。
 
-`python -m unittest test_transitivity` は、4変数を一周する4つの比較について演算子の全1,296組を検査します。等しい場合を含む75通りの並びから成立するものを絞り込み、矛盾の判定と照合します。
+`python -m unittest tests.test_transitivity` は、4変数を一周する4つの比較について演算子の全1,296組を検査します。等しい場合を含む75通りの並びから成立するものを絞り込み、矛盾の判定と照合します。
 
 ## 値域の伝播
 
 v0.35 の Python 版 auto は、変数どうしの大小関係に沿って、上限を小さい側へ、下限を大きい側へ伝えます。整数なので `a < b` なら少なくとも1の差があります。`b < 100` から `b <= 99`、さらに `a <= 98` とわかります。`a <= b` の場合は `a = 99` も残ります。
 
 ```sh
-python axiom.py check value_ranges.ax --ir
+python axiom.py check examples/value_ranges.ax --ir
 ```
 
-[サンプル](../value_ranges.ax) では `a >= 0` も確認してから `a` を返し、残りの枝はすべて0を返します。合流後の `x` は `range=[0, 98]` です。続く `y = x * 2 + 1` は `range=[1, 197]` に収まり、最後の `if y > 197` は必ず偽です。IR の `optimized:` に、残った式が表示されます。
+[サンプル](../examples/value_ranges.ax) では `a >= 0` も確認してから `a` を返し、残りの枝はすべて0を返します。合流後の `x` は `range=[0, 98]` です。続く `y = x * 2 + 1` は `range=[1, 197]` に収まり、最後の `if y > 197` は必ず偽です。IR の `optimized:` に、残った式が表示されます。
 
 スカラー関数の let を越えて使うのは合流した結果の値域です。各枝だけで成立する比較は持ち出しません。和・差・積には保守的な区間を使い、解析中に算術結果の端点が絶対値で256ビットを超えた場合は値域を未知に戻します。実行時の int は任意精度のままです。ネイティブ版の配列処理に使う64ビット検査は変更していません。

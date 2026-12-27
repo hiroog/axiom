@@ -4,17 +4,17 @@
 
 ## 自分で書いた最初の部品
 
-[search_budget.ax](../search_budget.ax) がコンパイラ内で実際に使う方針です。入力は直近4回の探索の成否で、成功は1、失敗は0、履歴の空きは1です。成功には7組、失敗には1組を割り当て、合計を上限にします。
+[bootstrap/search_budget.ax](../bootstrap/search_budget.ax) がコンパイラ内で実際に使う方針です。入力は直近4回の探索の成否で、成功は1、失敗は0、履歴の空きは1です。成功には7組、失敗には1組を割り当て、合計を上限にします。
 
 ```sh
-echo '[1,1,1,1]' | python axiom.py run search_budget.ax
-echo '[0,0,0,0]' | python axiom.py run search_budget.ax
-echo '[0,0,0,1]' | python axiom.py run search_budget.ax
+echo '[1,1,1,1]' | python axiom.py run bootstrap/search_budget.ax
+echo '[0,0,0,0]' | python axiom.py run bootstrap/search_budget.ax
+echo '[0,0,0,1]' | python axiom.py run bootstrap/search_budget.ax
 ```
 
 順に28、4、10が返ります。成功した組の元の式は、次回から優先して探せるよう保存順の末尾に移します。実行時間を予測する機能はまだありません。
 
-- Python の `--mode discover --rules lesson.axiom-rules.json` で有効です。[3つの例を順に実行](generalization.md)すると、初めての weighted.ax で `pair search: 1 tried, limit 28` と表示されます。
+- Python の `--mode discover --rules lesson.axiom-rules.json` で有効です。[3つの例を順に実行](generalization.md)すると、初めての examples/weighted.ax で `pair search: 1 tried, limit 28` と表示されます。
 - 同じコンパイル内では全区間に同じ上限を適用します。実際に組を試した区間だけ、検証済みの組が見つかれば1、見つからなければ0を記録します。全区間の検証が終わってから保存します。完全一致による再利用だけなら更新しません。
 - 外れが続いても最大4組は試せます。上限より先にある正解を逃すこともあります。その場合は通常の推定と検証に戻ります。保存履歴が採用の証明に使われることはありません。
 - **ファイル互換性**　v0.13〜0.14 の v1 ファイルを読めます。探索履歴が付くと v2 で保存され、旧版では読めません。旧版と併用するときは別のファイルを指定してください。
@@ -24,14 +24,14 @@ echo '[0,0,0,1]' | python axiom.py run search_budget.ax
 ```sh
 python bootstrap.py
 python bootstrap.py --check
-python -m unittest test_budget
+python -m unittest tests.test_budget
 ```
 
-[bootstrap.py](../bootstrap.py) は既存の Python 版の解析器とコード生成器で Axiom ソースを変換します。生成する [_search_budget.py](../_search_budget.py) がなくても再生成できます。開発時はソース変更後に再生成し、両方をコミットします。テストでは長さ0〜4の全31通りの履歴を、独立に書いた計算式と比較します。コンパイラ全体を Axiom で再生成するのは[今後の目標](../VISION.md)です。
+[bootstrap.py](../bootstrap.py) は既存の Python 版の解析器とコード生成器で Axiom ソースを変換します。生成する [_search_budget.py](../src/_search_budget.py) がなくても再生成できます。開発時はソース変更後に再生成し、両方をコミットします。テストでは長さ0〜4の全31通りの履歴を、独立に書いた計算式と比較します。コンパイラ全体を Axiom で再生成するのは[今後の目標](../VISION.md)です。
 
 ## 実測した効果と代償
 
-`python bench_budget.py` は n の1乗から8乗までを保存し、同じ8式を使って履歴なしと4連続失敗を比較します。Python 3.12.16 での一例です。
+`python -m benchmarks.bench_budget` は n の1乗から8乗までを保存し、同じ8式を使って履歴なしと4連続失敗を比較します。Python 3.12.16 での一例です。
 
 | 新しい式 | 試した組数 | サンプル数 | コンパイル時間（上限28 → 4） |
 | --- | ---: | ---: | ---: |

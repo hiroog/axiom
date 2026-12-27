@@ -7,12 +7,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
-from _endpoint import main as installed
+from src._endpoint import main as installed
 from bootstrap import (COMPONENTS, ROOT, build, compile_component, seed_endpoint,
                        verify_endpoints)
-from direct_endpoint import build_direct, supported
-from frontend import parse_ir
-from native import build_native, emit_c
+from src.direct_endpoint import build_direct, supported
+from src.frontend import parse_ir
+from src.native import build_native, emit_c
 
 
 @contextmanager
@@ -119,7 +119,7 @@ def experiment(*, call_times=None):
     check_components(record, expected)
     if not cases:
         raise ValueError('no endpoint calls during compiler build')
-    graph = parse_ir((ROOT/'endpoint.ax').read_text(encoding='utf-8'))
+    graph = parse_ir((ROOT/'bootstrap/endpoint.ax').read_text(encoding='utf-8'))
     with TemporaryDirectory() as tmp:
         folder = Path(tmp)
         trainer, tuned, profile = (folder/name for name in ('trainer', 'tuned', 'run.axprof'))

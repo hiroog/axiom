@@ -9,7 +9,7 @@ from pathlib import Path
 from incremental import Session
 
 session = Session()
-src = Path('functions.ax').read_text(encoding='utf-8')
+src = Path('examples/functions.ax').read_text(encoding='utf-8')
 first = session.compile(src)
 second = session.compile(src.replace('* 2', '* 3'))
 print(second.rebuilt)  # ('doubled', 'main')
@@ -20,7 +20,7 @@ print(second.skipped_body_tokens)  # 18
 print(second.emitted)  # True
 ```
 
-[functions.ax](../functions.ax) では total と doubled が共通の positives を呼びます。doubled だけの編集なら上の2関数を再解析します。positives を変更すると total、doubled、それらを呼ぶ main にも影響するため全4関数を再解析します。
+[examples/functions.ax](../examples/functions.ax) では total と doubled が共通の positives を呼びます。doubled だけの編集なら上の2関数を再解析します。positives を変更すると total、doubled、それらを呼ぶ main にも影響するため全4関数を再解析します。
 
 ## 標準入力から使う
 
@@ -171,7 +171,7 @@ v0.71 は、比較する式の差が3変数以上の二次式でも、平方の�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 src = ('fn pick(a:int,b:int){if b>a {b} else {200}}\n'
@@ -204,7 +204,7 @@ v0.70 は、比較する二つの式の差に `x*y` が残っていても、二�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 src = ('fn pick(a:int,b:int){if b>a {b} else {200}}\n'
@@ -241,7 +241,7 @@ v0.69 では、比較の両辺の差に二次式が現れると、平方完成�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
@@ -270,7 +270,7 @@ v0.68 は、同じ値を掛け合わせると結果が0以上になることを�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 src = ('fn pick(x:int,y:int){if y>x {y} else {200}}\n'
@@ -304,7 +304,7 @@ v0.67 では、変数同士の積を含む整数式を展開し、同じ項を�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 g = parse_ir('fn main(x:int){let a=(x+1)*(x+1); let b=x*x+2*x; if a>b {1} else {0}}')
@@ -334,7 +334,7 @@ v0.66 は、複数の整数の定数倍を足し引きした式を、各変数�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 g = parse_ir('fn main(x:int){let a=x*2+3; let b=x+x+5; if b>a {1} else {0}}')
@@ -364,7 +364,7 @@ v0.65 では、同じ値を基準にした整数の加減算を追跡します�
 
 ```python
 from axiom import compile_fn
-from frontend import parse_ir
+from src.frontend import parse_ir
 from incremental import Session
 
 g = parse_ir('fn main(x:int){let a=x+4; let b=a-3; if b>x {1} else {0}}')
@@ -577,7 +577,7 @@ assert not result.emitted and result.code == first.code
 
 引数を足し引きした式の二乗は、候補を再展開して全項が一致した場合に限り、共通の値を一度だけ計算して二乗します。交差項を -2*x*y に変更すると差の二乗になり、和の二乗とは区別されます。それ以外は項に最も多く現れる引数を優先してくくり、同数なら宣言順を使います。例えば x*y+x*z と x*(y+z) も同じ形になります。
 
-対象は本体64トークン以内の加減乗算で、let も使えます。v0.58 ではほかの関数を呼ぶ場合と !io は対象外です。既存の [整数係数の展開処理](../identities.py) を使い、次数4、64項、係数4,096ビット、項の加算8,192回を上限とします。上限超過、最終係数が符号付き32ビットに収まらない場合、または変換でノードが増える場合には、この多変数の変換を見送ります。従来どおり、最終的な中間表現が一致した場合に呼び出し元を再利用します。
+対象は本体64トークン以内の加減乗算で、let も使えます。v0.58 ではほかの関数を呼ぶ場合と !io は対象外です。既存の [整数係数の展開処理](../src/identities.py) を使い、次数4、64項、係数4,096ビット、項の加算8,192回を上限とします。上限超過、最終係数が符号付き32ビットに収まらない場合、または変換でノードが増える場合には、この多変数の変換を見送ります。従来どおり、最終的な中間表現が一致した場合に呼び出し元を再利用します。
 
 ## let を含む多項式
 
@@ -750,7 +750,7 @@ v0.49 では、関数名の先頭から本体を開く `{` までが前回の成
 
 v0.50 では本体が一致すると、現在のソースで本体が始まる位置と終わる位置を記録し、関数ごとのトークン列を作る処理を保留します。再利用した行では、残りのトークン数を使って本体の内部を行単位で飛ばせます。
 
-`functions.ax` の doubled を編集した場合、main は同じ文字列のままでも doubled を呼び出すので再解析が必要です。依存関係を調べた後、main のトークンを今回の行データから集めます。positives と total は中間表現を再利用するため、合計18個のトークンの収集を省けます。
+`examples/functions.ax` の doubled を編集した場合、main は同じ文字列のままでも doubled を呼び出すので再解析が必要です。依存関係を調べた後、main のトークンを今回の行データから集めます。positives と total は中間表現を再利用するため、合計18個のトークンの収集を省けます。
 
 `skipped_body_tokens` は関数ごとのトークン列に集めずに済んだ個数です。本体の外側の波括弧は含めません。初回は0で、全文が同一の場合は全関数の本体分を数えます。同じ行の別の関数を編集すると行全体を字句解析するため、この値と字句解析を省いた個数は異なる場合があります。
 
@@ -765,7 +765,7 @@ v0.50 では本体が一致すると、現在のソースで本体が始まる�
 
 ## v0.46 の測定例
 
-`python bench_incremental.py` は64個の補助関数と main を含むソースを用意し、2版を交互に31回コンパイルします。全体コンパイルと差分コンパイルの実行順も入れ替え、各回の出力を照合します。Linux、CPython 3.12.16 で、プロセス起動・初期ビルド・通信を除いた中央値です。
+`python -m benchmarks.bench_incremental` は64個の補助関数と main を含むソースを用意し、2版を交互に31回コンパイルします。全体コンパイルと差分コンパイルの実行順も入れ替え、各回の出力を照合します。Linux、CPython 3.12.16 で、プロセス起動・初期ビルド・通信を除いた中央値です。
 
 | 変更箇所 | 通常 ms | 差分 ms | 再解析 | 再利用 |
 |---|---:|---:|---:|---:|
@@ -778,7 +778,7 @@ v0.50 では本体が一致すると、現在のソースで本体が始まる�
 
 ## v0.47 の測定例
 
-Linux、CPython 3.12.16 で [bench_incremental.py](../bench_incremental.py) の65行・65関数の例を使用しました。各版を交互に6回起動し、各プロセスで15回編集した中央値をさらに6回分で比較しました。単位はミリ秒です。各回で通常コンパイルの結果と照合しました。
+Linux、CPython 3.12.16 で [bench_incremental.py](../benchmarks/bench_incremental.py) の65行・65関数の例を使用しました。各版を交互に6回起動し、各プロセスで15回編集した中央値をさらに6回分で比較しました。単位はミリ秒です。各回で通常コンパイルの結果と照合しました。
 
 | 編集内容 | v0.46 差分 | v0.47 差分 | v0.47 通常 | 再利用行数 |
 |---|---:|---:|---:|---:|
@@ -803,7 +803,7 @@ Linux、CPython 3.12.16 で旧版と新版を交互に各6回起動し、各回�
 | 全行を変更 | 5.341 | 5.551 |
 | 2,004行の先頭行で定数を1と10の間で変更 | 12.105 | 6.023 |
 
-[bench_incremental.py](../bench_incremental.py) の long suffix は main の後ろに、2,000個の let を持つ未使用の補助関数を置いています。位置のずれるトークンが多い場合の負担を調べる例です。先頭行を1文字延ばしたとき、後続2,003行の12,010トークンを作り直さずに再利用し、すべての位置が通常の字句解析と一致しました。差分コンパイルはこの例で約50%、65行の定数を長くした例で約16%短縮しました。位置が変わらない場合や全行を編集した場合には短縮を確認できませんでした。
+[bench_incremental.py](../benchmarks/bench_incremental.py) の long suffix は main の後ろに、2,000個の let を持つ未使用の補助関数を置いています。位置のずれるトークンが多い場合の負担を調べる例です。先頭行を1文字延ばしたとき、後続2,003行の12,010トークンを作り直さずに再利用し、すべての位置が通常の字句解析と一致しました。差分コンパイルはこの例で約50%、65行の定数を長くした例で約16%短縮しました。位置が変わらない場合や全行を編集した場合には短縮を確認できませんでした。
 
 乱数シード48で1万版のソースを順に編集し、成功7,652版のコードと失敗2,348版の診断が通常版と一致しました。
 
@@ -841,7 +841,7 @@ Linux、CPython 3.12.16 で v0.49 と v0.50 を交互に各6回起動しまし�
 
 ## v0.51 の測定例
 
-`python bench_incremental.py --edit` は、初回ビルド済みの2つの Session で全文更新と範囲編集を比較します。どちらも差分コンパイルです。Linux、CPython 3.12.16 で各31回の交互編集を5プロセスで実行し、各プロセスの中央値の中央値を示します。各回で通常ビルドと生成コードを照合しました。JSON 通信やエディタ側での編集準備は含みません。
+`python -m benchmarks.bench_incremental --edit` は、初回ビルド済みの2つの Session で全文更新と範囲編集を比較します。どちらも差分コンパイルです。Linux、CPython 3.12.16 で各31回の交互編集を5プロセスで実行し、各プロセスの中央値の中央値を示します。各回で通常ビルドと生成コードを照合しました。JSON 通信やエディタ側での編集準備は含みません。
 
 | 編集内容 | 全文更新 ms | 範囲編集 ms |
 |---|---:|---:|
@@ -857,7 +857,7 @@ Linux、CPython 3.12.16 で v0.49 と v0.50 を交互に各6回起動しまし�
 
 ## v0.52 の測定例
 
-Linux、CPython 3.12.16 で v0.51 と v0.52 を交互に各5回起動し、各プロセスで31回編集した中央値をさらに5回分で比較しました。単位はミリ秒です。両版とも [bench_incremental.py](../bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、毎回の出力を通常コンパイルと照合しました。v0.52 では `python bench_incremental.py --edit` で各サイズを試せます。
+Linux、CPython 3.12.16 で v0.51 と v0.52 を交互に各5回起動し、各プロセスで31回編集した中央値をさらに5回分で比較しました。単位はミリ秒です。両版とも [bench_incremental.py](../benchmarks/bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、毎回の出力を通常コンパイルと照合しました。v0.52 では `python -m benchmarks.bench_incremental --edit` で各サイズを試せます。
 
 | 編集内容 | v0.51 範囲編集 | v0.52 範囲編集 | v0.52 全文更新 |
 |---|---:|---:|---:|
@@ -872,7 +872,7 @@ Linux、CPython 3.12.16 で v0.51 と v0.52 を交互に各5回起動し、各�
 
 ## v0.53 の測定例
 
-Linux、CPython 3.12.16 で v0.52 と v0.53 を交互に各5回起動し、各プロセスで31回編集した中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、通常コンパイルの出力と照合しました。v0.53 は `python bench_incremental.py --edit` で測定できます。
+Linux、CPython 3.12.16 で v0.52 と v0.53 を交互に各5回起動し、各プロセスで31回編集した中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、通常コンパイルの出力と照合しました。v0.53 は `python -m benchmarks.bench_incremental --edit` で測定できます。
 
 | 編集内容 | v0.52 範囲編集 | v0.53 範囲編集 | v0.53 全文更新 |
 |---|---:|---:|---:|
@@ -889,7 +889,7 @@ Linux、CPython 3.12.16 で v0.52 と v0.53 を交互に各5回起動し、各�
 
 ## v0.54 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、通常コンパイルの出力と毎回照合しました。v0.54 の測定には `python bench_incremental.py --edit` を使えます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、通常コンパイルの出力と毎回照合しました。v0.54 の測定には `python -m benchmarks.bench_incremental --edit` を使えます。
 
 | 編集内容 | v0.53 範囲編集 | v0.54 範囲編集 | v0.54 全文更新 |
 |---|---:|---:|---:|
@@ -899,13 +899,13 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 | 65行の例で補助関数1個を編集 | 1.921 | 2.371 | 2.829 |
 | 2,007行の先頭にある4行の main を編集 | 0.152 | 0.169 | 3.737 |
 
-[bench_incremental.py](../bench_incremental.py) の diamond は leaf の定数を1と10の間で交互に変更します。leaf、a、b、main を再解析し、末尾の未使用の helper を再利用します。8,000個の let を含む場合は約62倍の速度でした。65行の例は約23%、4行の main を編集する例は約11%時間が増えました。最初の編集で用意した呼び出し元のトークン列を繰り返し使える条件での測定です。
+[bench_incremental.py](../benchmarks/bench_incremental.py) の diamond は leaf の定数を1と10の間で交互に変更します。leaf、a、b、main を再解析し、末尾の未使用の helper を再利用します。8,000個の let を含む場合は約62倍の速度でした。65行の例は約23%、4行の main を編集する例は約11%時間が増えました。最初の編集で用意した呼び出し元のトークン列を繰り返し使える条件での測定です。
 
 乱数シード54で1万件の編集を検査しました。成功7,080件の生成コードと失敗2,920件の診断が通常コンパイルと一致しました。全文更新による差分コンパイルとも、関数名や処理件数を含めて一致しました。
 
 ## v0.55 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、通常コンパイルの出力と照合しました。v0.55 は `python bench_incremental.py --edit` で測定できます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の `measure_edit` で初回ビルドと通信を除き、通常コンパイルの出力と照合しました。v0.55 は `python -m benchmarks.bench_incremental --edit` で測定できます。
 
 | main 内の呼び出し箇所 | double の編集 | v0.54 範囲編集 | v0.55 範囲編集 |
 |---:|---|---:|---:|
@@ -922,7 +922,7 @@ main は引数を変えて double を呼び、結果を足します。128か所�
 
 ## v0.56 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、通常コンパイルの結果と毎回照合しました。[bench_incremental.py](../bench_incremental.py) の `--edit` で v0.56 の測定を実行できます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、通常コンパイルの結果と毎回照合しました。[bench_incremental.py](../benchmarks/bench_incremental.py) の `--edit` で v0.56 の測定を実行できます。
 
 main は引数を変えて square を呼び、結果を足します。`(x+1)*(x+1)` と下表の式を交互に切り替えました。
 
@@ -941,7 +941,7 @@ main は引数を変えて square を呼び、結果を足します。`(x+1)*(x+
 
 ## v0.57 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../bench_incremental.py) の `--edit` で v0.57 の測定を実行できます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../benchmarks/bench_incremental.py) の `--edit` で v0.57 の測定を実行できます。
 
 main は引数を変えて square を呼び、結果を足します。`(x+1)*(x+1)` と下表の式を交互に切り替えました。
 
@@ -960,7 +960,7 @@ main は引数を変えて square を呼び、結果を足します。`(x+1)*(x+
 
 ## v0.58 の測定例
 
-Linux、CPython 3.12.16 でテスト終了後に両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../bench_incremental.py) の `--edit` で v0.58 の測定を実行できます。
+Linux、CPython 3.12.16 でテスト終了後に両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../benchmarks/bench_incremental.py) の `--edit` で v0.58 の測定を実行できます。
 
 main は第2引数を変えて square を呼び、結果を足します。`(x+y)*(x+y)` と下表の式を交互に切り替えました。
 
@@ -979,7 +979,7 @@ main は第2引数を変えて square を呼び、結果を足します。`(x+y)
 
 ## v0.59 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../bench_incremental.py) の `--edit` で v0.59 の測定を実行できます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../benchmarks/bench_incremental.py) の `--edit` で v0.59 の測定を実行できます。
 
 main は第2引数を変えて f を呼び、結果を足します。f の本体を `square(x+y)` と下表の式の間で交互に切り替えました。
 
@@ -998,7 +998,7 @@ main は第2引数を変えて f を呼び、結果を足します。f の本体
 
 ## v0.60 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../bench_incremental.py) の `--edit` で v0.60 の測定を実行できます。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。初回ビルドと通信を除き、各回で通常コンパイルの出力と照合しました。[bench_incremental.py](../benchmarks/bench_incremental.py) の `--edit` で v0.60 の測定を実行できます。
 
 main は引数を変えて diff を呼び、結果を足します。diff は `shift(x+1)-shift(x)` を返します。shift の本体を `x+1` と下表の式の間で交互に切り替えました。
 
@@ -1017,7 +1017,7 @@ main は引数を変えて diff を呼び、結果を足します。diff は `sh
 
 ## v0.61 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の paired 行は、両版に共通の Session.compile へ変更後の全文を渡しています。初回ビルド、編集文字列の組み立て、通信を除き、毎回通常コンパイルの出力と照合しました。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の paired 行は、両版に共通の Session.compile へ変更後の全文を渡しています。初回ビルド、編集文字列の組み立て、通信を除き、毎回通常コンパイルの出力と照合しました。
 
 a と b の加算定数を (5, 2) と下表の組の間で交互に変更しました。main は引数を変えて gap を呼び、結果を足します。
 
@@ -1036,7 +1036,7 @@ a と b の加算定数を (5, 2) と下表の組の間で交互に変更しま�
 
 ## v0.62 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の conditional 行では Session.compile に変更後の全文を渡します。初回ビルドと通信を除き、毎回通常コンパイルの出力と照合しました。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の conditional 行では Session.compile に変更後の全文を渡します。初回ビルドと通信を除き、毎回通常コンパイルの出力と照合しました。
 
 main は引数を変えて abs を呼び、結果を足します。abs の本体を `if x<0 {0-x} else {x}` と `if x>=k {x} else {0-x}` の間で交互に変更しました。k が0なら等価で、2なら x が1のときに結果が変わります。
 
@@ -1055,7 +1055,7 @@ main は引数を変えて abs を呼び、結果を足します。abs の本体
 
 ## v0.63 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の unreachable 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の unreachable 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 main は引数を変えて上の pick を呼び、結果を足します。到達できない枝では200と300、到達できる枝では100と300を交互に切り替えました。
 
@@ -1074,7 +1074,7 @@ main は引数を変えて上の pick を呼び、結果を足します。到達
 
 ## v0.64 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の caller-range 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の caller-range 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if x<0 {200} else {100}` です。main は引数を変えて safe を呼び、結果を足します。負数用の枝では200と300、それ以外の枝では100と300を交互に切り替えました。
 
@@ -1093,7 +1093,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.65 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の offset 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の offset 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は常に `pick(n,n+1)` を呼びます。到達しない枝では200と300、到達する枝では y+100 と y+300 を交互に切り替えました。
 
@@ -1112,7 +1112,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.66 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の affine 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の affine 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(n*2+3,n+n+5)` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1131,7 +1131,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.67 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の quadratic 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の quadratic 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(n*n+2*n,(n+1)*(n+1))` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1150,7 +1150,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.68 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の square 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の square 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(n,n+n*n+1)` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1169,7 +1169,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.69 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の vertex 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の vertex 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(6*n,n*n+10)` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1188,7 +1188,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.70 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の coupled 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の coupled 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(2*x*y,x*x+y*y+1)` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1207,7 +1207,7 @@ Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中�
 
 ## v0.71 の測定例
 
-Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../bench_incremental.py) の multivariate-square 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
+Linux、CPython 3.12.16 で両版を交互に各5回起動し、各31回の中央値をさらに5回分で比較しました。単位はミリ秒です。[bench_incremental.py](../benchmarks/bench_incremental.py) の multivariate-square 行では Session.compile に変更後の全文を渡し、初回ビルドと通信を除き、毎回通常コンパイルの出力と照合します。
 
 測定用の pick は `if y>x {y+100} else {200}` です。main は引数を変えて next_value を呼び、結果を足します。next_value は `pick(x*y+y*z+z*x,x*x+y*y+z*z+1)` を呼びます。到達しない枝は200と300、到達する枝は y+100 と y+300 を交互に切り替えました。
 
@@ -1234,7 +1234,7 @@ Linux、CPython 3.12.16 で、上のゼロ判定を行う Python の auto 関数
 | 256 | 14.127 | 0.798 | 17.7倍 |
 | 1024 | 97.910 | 1.145 | 85.5倍 |
 
-[bench_scalar.py](../bench_scalar.py) の測定は次のコマンドで実行できます。
+[bench_scalar.py](../benchmarks/bench_scalar.py) の測定は次のコマンドで実行できます。
 
 ```sh
 python -c 'from bench_scalar import benchmark_zero_test; benchmark_zero_test()'
@@ -1255,7 +1255,7 @@ python -c 'from bench_scalar import benchmark_zero_test; benchmark_zero_test()'
 | 1024 | 全て等しい | 21.989 | 8.003 |
 | 1024 | z だけ異なる | 21.609 | 1.101 |
 
-[bench_scalar.py](../bench_scalar.py) の測定は次のコマンドで実行できます。
+[bench_scalar.py](../benchmarks/bench_scalar.py) の測定は次のコマンドで実行できます。
 
 ```sh
 python -c 'from bench_scalar import benchmark_equal_branch; benchmark_equal_branch()'
@@ -1276,7 +1276,7 @@ python -c 'from bench_scalar import benchmark_equal_branch; benchmark_equal_bran
 | 1024 | 全て等しい | 90.430 | 35.808 |
 | 1024 | z だけ異なる | 87.239 | 1.102 |
 
-[bench_scalar.py](../bench_scalar.py) の測定は次のコマンドで実行できます。
+[bench_scalar.py](../benchmarks/bench_scalar.py) の測定は次のコマンドで実行できます。
 
 ```sh
 python -c 'from bench_scalar import benchmark_polynomial_branch; benchmark_polynomial_branch()'
@@ -1297,7 +1297,7 @@ python -c 'from bench_scalar import benchmark_polynomial_branch; benchmark_polyn
 | 1024 | x = y | 1.645 | 1.312 |
 | 1024 | x ≠ y | 12.111 | 0.763 |
 
-[bench_scalar.py](../bench_scalar.py) の測定は次のコマンドで実行できます。
+[bench_scalar.py](../benchmarks/bench_scalar.py) の測定は次のコマンドで実行できます。
 
 ```sh
 python -c 'from bench_scalar import benchmark_caller_equality; benchmark_caller_equality()'

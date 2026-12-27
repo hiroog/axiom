@@ -395,7 +395,7 @@ class SquareForestTests(unittest.TestCase):
                             ('(x-y)*(x-y)+(z-w)*(z-w)', 2),
                             ('(x-y)*(x-y)', 1)]:
             g = parse('fn main(x:int,y:int,z:int,w:int){let a='+expr+
-                      '; if a!=0 {z} else {w}}')
+                      '; if a!=0 {z} else {0}}')
             self.assertEqual(comparisons(g), count)
             self.assertEqual(arithmetic_count(g), 0)
             self.assertGreater(arithmetic_count(g, 'staged'), 0)
@@ -456,3 +456,28 @@ class EqualBranchTests(unittest.TestCase):
             fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
             for args in product((-2**180, 0, 7), repeat=2):
                 self.assertEqual(fast(args), ref(args))
+
+
+class EqualPolynomialTests(unittest.TestCase):
+    def test_all_cubes_cancel(self):
+        g = parse('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+                  'let t=x*x*x+y*y*y+z*z*z-3*x*y*z; if d==0 {t} else {0}}')
+        self.assertEqual(comparisons(g), 0)
+        self.assertEqual(arithmetic_count(g), 0)
+        self.assertGreater(arithmetic_count(g, 'staged'), 0)
+        self.assertEqual(compile_fn(g, 'auto')((1, 2, 3)), 0)
+
+    def test_horner_and_limits(self):
+        for expr in ('x*x*x+y*y*y+z*z*z+x+y+z+5', 'x*x*y*z-y*z+7',
+                     '0-y*y*y+x*x-3*z+9', 'x+y+7', 'x*x+2*y*z-5',
+                     '2147483647*x+y+1', 'x*x*x*x*x+y'):
+            with self.subTest(expr=expr):
+                g = parse('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+                          'let t='+expr+'; if d!=0 {x-z} else {t}}')
+                fast, ref = (compile_fn(g, m) for m in ('auto', 'staged'))
+                for args in product((-2**200, -1, 0, 1, 2**200), repeat=3):
+                    self.assertEqual(fast(args), ref(args))
+        g = parse('fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); '
+                  'let t=x*x*x+y*y*y+z*z*z+x+y+z+5; if d==0 {t} else {0}}')
+        self.assertEqual(arithmetic_count(g), 5)
+        self.assertEqual(comparisons(g), 2)

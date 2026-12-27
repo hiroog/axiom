@@ -130,21 +130,27 @@ def _body(graph, trees, domains, live, *, fast, direct=False):
             put('} else {', depth)
             emit_tree(no, depth + 1)
             put('}', depth)
-        elif t[0] == '*' and t[1][0] == '*':
-            # Lowering only nests a square times a positive integer. If the
-            # result fits its destination then the intermediate square fits too.
+        elif t[0] in ARITH and t[1][0] in ARITH:
             emit_tree(t[1], depth)
-            arithmetic((dest, size), '*', atom(t[2]), depth)
+            arithmetic((dest, size), t[0], atom(t[2]), depth)
         elif t[0] in ARITH:
             arithmetic(atom(t[1]), t[0], atom(t[2]), depth)
         else:
             assign(atom(t), depth)
 
+    def needs_accumulator(t):
+        if t[0] == 'if':
+            return needs_accumulator(t[4]) or needs_accumulator(t[5])
+        return t[0] in ARITH and t[1][0] in ARITH
+
     for i, node in enumerate(graph.values):
         if i not in live:
             continue
         dest = f'v{i}'
-        size = widths[i] = width(domains.get(i, UNKNOWN))
+        # A bounded final result need not bound Horner intermediates.
+        # Use GMP on the exact path and checked i64 on the fast path.
+        wide = node.kind == 'if' and needs_accumulator(trees[i])
+        size = widths[i] = None if wide else width(domains.get(i, UNKNOWN))
         if i < graph.arity and not size and not fast:
             put(f'mpz_srcptr {dest} = input[{i}];')
             continue

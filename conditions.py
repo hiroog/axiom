@@ -602,23 +602,30 @@ def _equal_branch(t, inputs, groups, forms, slot):
         key = tuple(sorted(groups.get(v, v) for v in factors))
         reduced[key] = reduced.get(key, 0) + coefficient
     reduced = {k: c for k, c in reduced.items() if c}
-    if reduced == original or len(reduced) > 1:
+    if reduced == original or any(not MIN <= c <= MAX for c in reduced.values()):
         return None
-    if not reduced:
-        return ('lit', 0)
-    (key, c), = reduced.items()
-    if not MIN <= c <= MAX:
+    variables = {v for key in reduced for v in key}
+    if not variables:
+        return ('lit', reduced.get((), 0))
+    if len(variables) != 1:
         return None
-    if not key:
-        return ('lit', c)
-    if len(key) == 1:
-        ref = ('ref', slot(key[0]))
-        return ref if c == 1 else ('*', ref, ('lit', c))
-    if len(key) == 2 and key[0] == key[1] and c > 0:
-        ref = ('ref', slot(key[0]))
-        square = ('*', ref, ref)
-        return square if c == 1 else ('*', square, ('lit', c))
-    return None
+
+    # Univariate after substitution. Horner's rule leaves only an atom
+    # on each right edge, so native lowering can reuse one accumulator.
+    v, = variables
+    ref = ('ref', slot(v))
+    degree = max(map(len, reduced))
+    leading = reduced[(v,) * degree]
+    if degree == 2 and len(reduced) == 1 and leading > 1:
+        return ('*', ('*', ref, ref), ('lit', leading))
+    result = ref if leading == 1 else ('*', ref, ('lit', leading))
+    for power in reversed(range(degree)):
+        if power < degree - 1:
+            result = ('*', result, ref)
+        coefficient = reduced.get((v,) * power, 0)
+        if coefficient:
+            result = ('+', result, ('lit', coefficient))
+    return result
 
 
 def _zero_test(node, tree, ranges, forms):
@@ -661,6 +668,8 @@ def _zero_test(node, tree, ranges, forms):
 
     result = _equal_branch(yes, node.inputs, groups, forms, slot) or remap(yes)
     fallback = remap(no)
+    if result == fallback:
+        return replace(node, inputs=tuple(slots), condition=result)
     for a, b in reversed(tests):
         result = ('if', slot(a), '==', ('ref', slot(b)), result, fallback)
     return replace(node, inputs=tuple(slots), condition=result)

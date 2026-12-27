@@ -18,6 +18,50 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_stepped_examples_no_loop(self):
+        for name, step in [('stepped_sum', 5), ('countdown', -1)]:
+            graph = parse((ROOT/f'examples/{name}.ax').read_text())
+            self.assertIn(f', {step})', graph.describe())
+            for mode in ('auto', 'discover'):
+                fast = compile_fn(graph, mode)
+                for n in (-2**31, 0, 1, 2, 5, 6, 7, 10**9, 2**31-1):
+                    count = max(0, (n+3)//5) if step == 5 else max(0, n)
+                    expected = count*(2+5*(count-1))//2 if step == 5 else count*(count+1)//2
+                    self.assertEqual(fast(n), expected)
+            tree = ast.parse(lower_range(graph, 'auto'))
+            self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                                 for t in ast.walk(tree)))
+
+    def test_stepped_residue_and_exclusions(self):
+        for step in (-12, -6, -5, -1, 1, 4, 6, 9):
+            end = -35 if step < 0 else 35
+            g = plan(f'range(n+2,{end},{step}).filter(x=>x%4==1).filter(x=>x%3!=0)'
+                     '.filter(x=>x>=-23).filter(x=>x!=5).map(x=>x*x*x-2*x+3).sum()')
+            fast, slow = (compile_fn(g, m) for m in ('auto', 'staged'))
+            for n in range(-41, 42):
+                expected = sum(x**3-2*x+3 for x in range(n+2, end, step)
+                               if x%4 == 1 and x%3 != 0 and x >= -23 and x != 5)
+                self.assertEqual(fast(n), expected, (n, step))
+                self.assertEqual(slow(n), expected)
+
+    def test_stepped_extreme_bounds(self):
+        for step in (-2**31, -7, 7, 2**31-1):
+            offset = 12 if step < 0 else -12
+            g = plan(f'range(n{offset:+d},n,{step}).map(x=>x*x).sum()')
+            for mode in ('auto', 'staged'):
+                fn = compile_fn(g, mode)
+                for n in (-2**31, -1, 0, 2**31-1):
+                    self.assertEqual(fn(n), sum(x*x for x in range(n+offset,n,step)))
+
+    def test_stride_participates_in_sharing(self):
+        graph = plan('let xs=range(n,-10,-3); let a=xs.sum(); '
+                     'let b=xs.filter(x=>x%2==0).sum(); let c=range(n,-10,-2).sum(); a+b-c')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in range(-12, 25):
+                xs = range(n,-10,-3)
+                self.assertEqual(fn(n), sum(xs)+sum(x for x in xs if x%2==0)-sum(range(n,-10,-2)))
+
     def test_exclude_threes_no_loop(self):
         graph = parse((ROOT/'examples/exclude_threes.ax').read_text())
         for mode in ('auto', 'discover'):
@@ -250,7 +294,9 @@ class RangeTests(unittest.TestCase):
             self.assertEqual(compile_fn(graph, 'auto')(n), expected)
 
     def test_reject_invalid_ranges(self):
-        for expr in ['range(0,missing).sum()', 'range(0,n,2).sum()', 'range(1,2)',
+        for expr in ['range(0,missing).sum()', 'range(0,n,0).sum()', 'range(1,2)',
+                     'range(0,n,n).sum()', 'range(0,n,2147483648).sum()',
+                     'range(0,n,-2147483649).sum()', 'range(0,n,2,3).sum()',
                      'range(0,n).filter(x=>x!=n).sum()', 'range(0,n).sort().take(1)',
                      'range(0,n).filter(x=>x>2147483648).sum()',
                      'range(0,n).map(x=>x*x).filter(x=>x>0).sum()',

@@ -1,4 +1,4 @@
-# Axiom 0.84 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.85 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,23 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 刻み幅を指定した範囲の合計（Python版）
+
+v0.85 では、5刻みの範囲や逆順の範囲をループなしで合計できます。
+
+```axiom
+fn stepped_sum(n: i32) -> int {
+    range(1, n, 5).sum()
+}
+```
+
+```sh
+echo 12 | python axiom.py run examples/stepped_sum.ax
+echo 10 | python axiom.py run examples/countdown.ax
+```
+
+最初の例は `1 + 6 + 11 = 18`、次の例は `range(10, 0, -1)` の合計で55です。刻み幅には0以外の符号付き32ビット整数リテラルを指定します。[絞り込みとの組み合わせと実測結果](docs/ranges.md#正負の刻み幅)
 
 ## 除外条件のある合計（Python版）
 

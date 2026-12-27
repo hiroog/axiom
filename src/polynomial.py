@@ -39,20 +39,22 @@ def compose(outer, inner):
     return result
 
 
-def antidifference(p):
-    """Find integer Q and positive d with Q(x+1)-Q(x) = d*p(x)."""
+def antidifference(p, step=1):
+    """Find integer Q and positive d with Q(x+step)-Q(x) = d*p(x)."""
+    if step <= 0:
+        raise ValueError('antidifference requires a positive step')
     remainder = list(map(Fraction, p))
     q = [Fraction(0)] * (len(p) + 1)
-    # The difference of x**k has leading term k*x**(k-1).
+    # The difference of x**k has leading term k*step*x**(k-1).
     for k in range(len(p), 0, -1):
-        q[k] = remainder[k-1] / k
+        q[k] = remainder[k-1] / (k*step)
         for j in range(k):
-            remainder[j] -= comb(k, j) * q[k]
+            remainder[j] -= comb(k, j) * step**(k-j) * q[k]
     d = lcm(*(v.denominator for v in q))
     nums = tuple(int(v*d) for v in q)
     # Verify the identity coefficient by coefficient before emitting code.
     for j, c in enumerate(p):
-        if sum(comb(k, j)*nums[k] for k in range(j+1, len(nums))) != d*c:
+        if sum(comb(k, j)*step**(k-j)*nums[k] for k in range(j+1, len(nums))) != d*c:
             raise ArithmeticError('invalid polynomial sum identity')
     return nums, d
 

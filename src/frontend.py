@@ -96,6 +96,7 @@ class Value:
     bounds: tuple[Bound, ...] = ()
     condition: tuple = ()
     integer: int = 0
+    stride: int = 1
 
 
 @dataclass(frozen=True)
@@ -187,6 +188,8 @@ class Graph:
                     args.append('optimized: ' + simplified)
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
+                if node.stride != 1:
+                    args.append(str(node.stride))
             if node.kind in ('residue', 'exclude'):
                 op = '!=' if node.kind == 'exclude' else '=='
                 args.append(f'x % {node.count} {op} {node.integer}')
@@ -730,9 +733,12 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             value = conditional(tree, inputs)
             skip_to(offset)
         elif scalar and t.text == 'range' and (match := RANGE.match(source, t.start)):
-            bounds = tuple(endpoint(part, resolve) for part in match.groups())
+            bounds = tuple(endpoint(part, resolve) for part in match.groups()[:2])
+            stride = literal(match[3] or '1')
+            if stride == 0:
+                raise ValueError('range step must not be zero')
             inputs = (0,) if any(b.dynamic for b in bounds) else ()
-            value = append(Value('range', '[int]', inputs, bounds=bounds))
+            value = append(Value('range', '[int]', inputs, bounds=bounds, stride=stride))
             skip_to(match.end())
         elif t.kind in ('identifier', 'keyword'):
             # A named value at the end of a binding may be followed by

@@ -1,4 +1,4 @@
-"""Contiguous integer ranges. All arithmetic after input validation is exact."""
+"""Integer ranges. All arithmetic after input validation is exact."""
 from dataclasses import dataclass, replace
 from math import gcd
 import re
@@ -7,7 +7,8 @@ from src.conditions import render, scalar_lowering
 from src.polynomial import X, antidifference, combine, compose, display, horner, shift
 
 BOUND = r'(?:[A-Za-z_]\w*(?:\s*[+-]\s*[0-9]+)?|-?[0-9]+)'
-RANGE = re.compile(rf'range\s*\(\s*({BOUND})\s*,\s*({BOUND})\s*\)\s*', re.ASCII)
+RANGE = re.compile(rf'range\s*\(\s*({BOUND})\s*,\s*({BOUND})\s*'
+                   r'(?:,\s*(-?[0-9]+)\s*)?\)\s*', re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -163,7 +164,7 @@ def explain_range(graph):
         if not progressions[src]:
             rows.append(f'%{i}: 0 (empty intersection)')
             continue
-        if source.kind != 'range':
+        if source.kind != 'range' or source.stride != 1:
             parts = []
             for seq, weight in progressions[src].items():
                 formula = display((seq.residue, seq.step), 'k')
@@ -211,6 +212,33 @@ def exact_affine(graph):
     return result if cost < ops else None
 
 
+def _emit_indices(lines, label, seq, base):
+    """Intersect x = r + m*k with the stride anchored at the original start."""
+    lo, hi = seq.bounds()
+    lines.extend([f'    lo{label} = {lo}', f'    hi{label} = {hi}'])
+    stride = abs(base.stride)
+    common = gcd(seq.step, stride)
+    period = stride // common
+    if stride == 1:
+        lines.append(f'    n{label} = max(0, hi{label} - lo{label})')
+        return 1
+
+    # m*k = start - r (mod stride). The start may depend on the input.
+    start = base.bounds[0].render('data')
+    delta = f'({start} - {seq.residue})'
+    if period > 1 and not (base.stride > 0 and seq.lo == MIN_BOUND and seq.step == 1):
+        inverse = pow(seq.step // common, -1, period)
+        phase = f'({delta} // {common} * {inverse})'
+        lines.append(f'    lo{label} += ({phase} - lo{label}) % {period}')
+    count = f'max(0, (hi{label} - lo{label} + {period-1}) // {period})'
+    if common > 1:
+        count = f'0 if {delta} % {common} else {count}'
+    lines.append(f'    n{label} = {count}')
+    # Use the first excluded index on this progression for telescoping sums.
+    lines.append(f'    hi{label} = lo{label} + n{label} * {period}')
+    return period
+
+
 def lower_range(graph, mode):
     closed = graph.strategy(mode) in ('closed-form', 'exact')
     trees = {}
@@ -226,6 +254,7 @@ def lower_range(graph, mode):
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
     cached = {}
+    indices = {}
 
     def term(idx):
         if idx < graph.arity:
@@ -235,22 +264,22 @@ def lower_range(graph, mode):
         src, poly = totals[idx]
         parts = []
         for j, (seq, weight) in enumerate(progressions[src].items()):
-            label = f'{src}_{j}' if j else str(src)
+            label, period = indices[src, j]
             mapped = poly if seq.step == 1 and not seq.residue else compose(poly, (seq.residue, seq.step))
-            value = series(label, mapped, graph.values[src])
+            value = series(label, mapped, graph.values[src], period)
             parts.append(value if weight == 1 else f'({weight} * {value})')
         if not parts:
             return '0'
         return parts[0] if len(parts) == 1 else '(' + ' + '.join(parts) + ')'
 
-    def series(src, poly, source):
+    def series(src, poly, source, period):
         if (src, poly) in cached:
             return cached[src, poly]
         if len(poly) <= 2:
             # Preserve the compact arithmetic-series path for affine maps.
             key = (src, X)
             if key not in cached:
-                lines.append(f'    s{src} = n{src} * (lo{src} + hi{src} - 1) // 2')
+                lines.append(f'    s{src} = n{src} * (lo{src} + hi{src} - {period}) // 2')
                 cached[key] = f's{src}'
             a = poly[1] if len(poly) == 2 else 0
             b = poly[0]
@@ -259,8 +288,8 @@ def lower_range(graph, mode):
             if not b:
                 return f's{src}' if a == 1 else f'({a} * s{src})'
             return f'({a} * s{src} + {b} * n{src})'
-        q, d = antidifference(poly)
-        if source.kind != 'range':
+        q, d = antidifference(poly, period)
+        if source.kind != 'range' or source.stride != 1:
             # Clipped or rounded bounds are not polynomials in the input.
             expr = f'({horner(q, f"hi{src}")} - {horner(q, f"lo{src}")})'
         else:
@@ -278,6 +307,9 @@ def lower_range(graph, mode):
             lines.append(f'    v{i} = {node.integer}')
         elif node.kind == 'range' and (not closed or i in bases):
             lo, hi = (b.render('data') for b in node.bounds)
+            if closed and node.stride < 0:
+                # The descending interval (stop, start] becomes [stop+1, start+1).
+                lo, hi = f'({hi} + 1)', f'({lo} + 1)'
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
         elif node.kind == 'sum' and not closed:
             # Keep the original arithmetic and stage order for comparison.
@@ -293,7 +325,8 @@ def lower_range(graph, mode):
                 else:
                     steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
-            lines.extend([f'    v{i} = 0', f'    for x in range(lo{cursor}, hi{cursor}):'])
+            stride = graph.values[cursor].stride
+            lines.extend([f'    v{i} = 0', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
             lines.extend(reversed(steps))
             lines.append(f'        v{i} += x')
         elif node.kind == 'if':
@@ -303,11 +336,13 @@ def lower_range(graph, mode):
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')
         if i in summed_sources:
             for j, seq in enumerate(progressions[i]):
-                label = f'{i}_{j}' if j else str(i)
-                if node.kind != 'range':
-                    lo, hi = seq.bounds()
-                    lines.extend([f'    lo{label} = {lo}', f'    hi{label} = {hi}'])
-                lines.append(f'    n{label} = max(0, hi{label} - lo{label})')
+                if node.kind == 'range' and node.stride == 1:
+                    lines.append(f'    n{i} = max(0, hi{i} - lo{i})')
+                    indices[i, j] = str(i), 1
+                else:
+                    label = f'{i}_{j}'
+                    period = _emit_indices(lines, label, seq, graph.values[seq.base])
+                    indices[i, j] = label, period
     lines.append(f'    return {term(graph.result)}')
     return '\n'.join(lines)
 
@@ -318,15 +353,15 @@ def benchmark(graph, compile_fn):
 
     fast = compile_fn(graph, 'auto')
     reference = compile_fn(graph, 'staged')
-    bounds = [node.bounds for i, node in enumerate(graph.values)
+    bounds = [(node.bounds, node.stride) for i, node in enumerate(graph.values)
               if node.kind == 'range' and i in graph.live()]
     print('input,staged_us,closed_form_us')
     for n in (10, 1000, 100000, 1000000):
         # Avoid surprise billion-element loops for custom endpoints.
         work = 0
-        for pair in bounds:
+        for pair, stride in bounds:
             lo, hi = (int(b.dynamic) * n + b.offset for b in pair)
-            work += max(0, hi - lo)
+            work += len(range(lo, hi, stride))
         if work > 2000000:
             print(f'{n},skipped,skipped')
             continue

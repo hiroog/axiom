@@ -79,6 +79,14 @@ class NativeScalar(unittest.TestCase):
         self.assertEqual(code.count('mpz_mul('), 2)
         self.assertEqual(code.count('__builtin_mul_overflow'), 2)
 
+    def test_polynomial_branch_and_exact_replay(self):
+        prefix = 'fn main(x:int,y:int,z:int){let d=(x-y)*(x-y)+(y-z)*(y-z); let t='
+        cases = [(x,x,x) for x in (-2**200, -2**40, -3, 0, 1, 2**31, 2**200)]
+        cases.extend([(1, 2, 3), (2**200, 0, 0)])
+        for expr in ('x*x*x+y*y*y+z*z*z+x+y+z+5', 'x*x*y*z-y*z+7',
+                     '0-y*y*y+x*x-3*z+9', 'x*x*x+y*y*y+z*z*z-3*x*y*z'):
+            self.run_cases(prefix+expr+'; if d==0 {t} else {0}}', cases)
+
     def test_propagation(self):
         code = self.run_cases((ROOT/'value_ranges.ax').read_text(), list(product(VALUES, repeat=2)),
                               ['[1]', '[1,2,3]', '[1,2]x', '[1,true]', '[0,1]\0'])

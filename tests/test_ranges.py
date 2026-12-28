@@ -18,6 +18,54 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_shared_stats_uses_one_lookup(self):
+        graph = parse((ROOT/'examples/shared_stats.ax').read_text())
+        self.assertIn('shared rank lookup', '\n'.join(explain_range(graph)))
+        code = lower_range(graph, 'auto')
+        self.assertEqual(code.count('def select'), 1)
+        self.assertEqual(code.count('def prefix'), 1)
+        self.assertEqual(code.count('raise ValueError'), 1)
+        # Two cuts for the sum and one lookup for max. The left cut
+        # already gives min and nth(0).
+        calls = [t.func.id for t in ast.walk(ast.parse(code))
+                 if isinstance(t, ast.Call) and isinstance(t.func, ast.Name)]
+        self.assertEqual(sum(name.startswith('select') for name in calls), 3)
+        for mode in ('auto', 'discover', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in (-1, 5, 6, 10, 100, 2**31-1):
+                xs = [x for x in range(min(n, 200)) if x%3 and x%5 != 1][2:52]
+                if xs:
+                    self.assertEqual(fn(n), sum(xs)+max(xs)-min(xs)+2*xs[0]+len(xs))
+                else:
+                    with self.assertRaisesRegex(ValueError, r'min\(\) on empty range'):
+                        fn(n)
+
+    def test_shared_ranks_across_windows_and_maps(self):
+        for step in (-6, -1, 1, 4):
+            stop = -190 if step < 0 else 190
+            graph = plan(f'let xs=range(n,{stop},{step}).filter(x=>x%5!=2); '
+                         'let ys=xs.skip(3).take(14); let zs=xs.skip(6).take(9); '
+                         'let a=ys.map(x=>x*x-6*x).min(); let b=ys.map(x=>-x).max(); '
+                         'let c=zs.nth(2); let d=xs.count(); let e=xs.max(); '
+                         'let f=zs.count(); a+b+c+d+e+f')
+            self.assertEqual(lower_range(graph, 'auto').count('def select'), 1)
+            fn = compile_fn(graph, 'auto')
+            for n in range(-70, 71, 5):
+                xs = [x for x in range(n,stop,step) if x%5 != 2]
+                ys, zs = xs[3:17], xs[6:15]
+                self.assertEqual(fn(n), min(x*x-6*x for x in ys)-min(ys)+zs[2]
+                                 +len(xs)+max(xs)+len(zs))
+
+    def test_shared_checks_preserve_error_order(self):
+        g = plan('let xs=range(0,n).filter(x=>x%3!=0); let a=xs.max(); '
+                 'let b=xs.nth(5); let c=xs.nth(1); a+b+c')
+        fn = compile_fn(g, 'auto')
+        with self.assertRaisesRegex(ValueError, r'max\(\) on empty range'):
+            fn(0)
+        with self.assertRaisesRegex(ValueError, r'nth\(5\) out of range'):
+            fn(5)
+        self.assertEqual(fn(9), 8+8+2)
+
     def test_adaptive_slice_dispatch(self):
         graph = parse((ROOT/'examples/adaptive_sum.ax').read_text())
         report = '\n'.join(explain_range(graph))

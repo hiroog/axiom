@@ -33,7 +33,7 @@ echo 10 | python axiom.py run examples/fused_scan.ax
 
 ## 再測定
 
-Windows の CPython 3.12.16 で [測定スクリプト](../benchmarks/bench_range_suite.py) を使用しました。v0.93（`4bfc1f9`）を含む Git 履歴がある v0.94 のルートから実行できます。
+Windows の CPython 3.12.16 で [測定スクリプト](../benchmarks/bench_range_suite.py) を使用しました。v0.93（`4bfc1f9`）を含む Git 履歴がある v0.94（`929667d`）のルートから実行できます。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

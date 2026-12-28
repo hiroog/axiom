@@ -1,4 +1,4 @@
-"""Reproduce the v0.94 range comparison against v0.93 without changing checkout."""
+"""Reproduce the v0.95 range comparison against v0.94 without changing checkout."""
 import csv
 import io
 import json
@@ -12,11 +12,12 @@ import tracemalloc
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = '4bfc1f9cb67df106f9a539e4b1f6ee8c9770238d'
+BASE = '929667df1cf3a921d6e9b161f100252017a2e829'
 ROUNDS = 5
 EXAMPLES = ('even_sum', 'above_100', 'multiples_of_six', 'exclude_threes',
             'stepped_sum', 'countdown', 'count_threes', 'max_seven',
-            'nth_seven', 'slice_sevens', 'adaptive_sum', 'adaptive_map', 'fused_scan')
+            'nth_seven', 'slice_sevens', 'adaptive_sum', 'adaptive_map', 'fused_scan',
+            'shared_stats')
 EXTRA = {
     'window_count': 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1).skip(100).take(50).count()',
     'window_sum': 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1).skip(100).take(50).sum()',
@@ -29,6 +30,10 @@ EXTRA = {
     'map_early': 'range(0,n).filter(x=>x%3!=0).map(x=>x*x-4).skip(2).map(x=>x*x+1).take(8).sum()',
     'map_cancel': 'range(0,n).filter(x=>x%3!=0).map(x=>x-9).skip(2).map(x=>x+9).take(8).sum()',
     'map_identity': 'range(0,n).filter(x=>x%3!=0).skip(2).take(250).map(x=>x*x-x*x+x).sum()',
+    'shared_reverse': ('let xs=range(n,0,-2).filter(x=>x%3!=0).skip(1).take(40); '
+                       'let a=xs.max(); let b=xs.min(); let c=xs.nth(0); let d=xs.count(); a+b+c+d'),
+    'shared_maps': ('let xs=range(-20,n).filter(x=>x%5!=0); let a=xs.min(); let b=xs.max(); '
+                    'let c=xs.map(x=>x*x).max(); let d=xs.count(); a+b+c+d'),
     'nearest': 'range(-100,n).filter(x=>x%3!=0).map(x=>x*x).min()',
 }
 
@@ -68,7 +73,7 @@ def measure(folder, baseline):
                 raise ValueError((name, n, answer, ref(n)))
             def timed(fn, calls):
                 return timeit('fn(n)', globals={'fn': fn, 'n': n}, number=calls)*1e6/calls
-            auto = timed(fast, 2000 if name in EXTRA else 10000)
+            auto = timed(fast, 2000 if name in EXTRA or name == 'shared_stats' else 10000)
             staged = None if baseline else timed(ref, max(1, 10000//n))
             rows.append((name, n, answer, compile_us, peak, auto, staged))
     print(json.dumps(rows))
@@ -89,9 +94,9 @@ def compare(path):
                 samples[version].append(json.loads(raw))
     with path.open('w', encoding='utf8', newline='') as output:
         writer = csv.writer(output, lineterminator='\n')
-        writer.writerow(['case', 'n', 'answer', 'compile093_us', 'compile094_us',
-                         'peak093_bytes', 'peak094_bytes', 'auto093_us', 'auto094_us',
-                         'staged094_us', 'vs093', 'vs_staged'])
+        writer.writerow(['case', 'n', 'answer', 'compile094_us', 'compile095_us',
+                         'peak094_bytes', 'peak095_bytes', 'auto094_us', 'auto095_us',
+                         'staged095_us', 'vs094', 'vs_staged'])
         for i, row in enumerate(samples[0][0]):
             if any(run[i][:3] != row[:3] for runs in samples for run in runs):
                 raise ValueError(f'version mismatch for {row[:2]}')
@@ -105,4 +110,4 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['--worker']:
         measure(sys.argv[2], sys.argv[3]=='0')
     else:
-        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v094.csv')
+        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v095.csv')

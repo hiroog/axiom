@@ -1,4 +1,4 @@
-# Axiom 0.94 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.95 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -10,13 +10,14 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 
 ## 整数範囲から始める
 
-Python 版では、`range` の要素を配列に展開せずに集計できます。v0.94 の `auto` は部分範囲の合計を逐次処理するとき、残った値だけに `map` を適用し、演算が減る場合は複数の式をまとめます。[範囲式の仕様](docs/ranges.md) と [v0.94 の性能比較](docs/range-v094.md) に条件とコストをまとめました。
+Python 版では、`range` の要素を配列に展開せずに集計できます。v0.95 の `auto` は同じ範囲で複数の集計を行うとき、件数や順位から求めた値を共有します。[範囲式の仕様](docs/ranges.md) と [v0.95 の性能比較](docs/range-v095.md) に条件とコストをまとめました。
 
 | やりたいこと | サンプル |
 | --- | --- |
 | 条件に合う整数を合計する | [偶数](examples/even_sum.ax) ・ [3の倍数を除外](examples/exclude_threes.ax) |
 | 刻み幅や順序を変える | [正の刻み](examples/stepped_sum.ax) ・ [降順](examples/countdown.ax) |
 | 件数や最大値を求める | [count](examples/count_threes.ax) ・ [max](examples/max_seven.ax) |
+| 同じ範囲で複数の集計を行う | [合計・件数・最小値・最大値・先頭の値](examples/shared_stats.ax) |
 | 指定位置の値や部分範囲を取り出す | [nth](examples/nth_seven.ax) ・ [skip と take](examples/slice_sevens.ax) |
 | 入力に応じた切り替えを確認する | [短い範囲の合計](examples/adaptive_sum.ax) ・ [三次式の合計](examples/adaptive_map.ax) ・ [map の合成](examples/fused_scan.ax) |
 

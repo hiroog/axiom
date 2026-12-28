@@ -1,0 +1,9 @@
+fn shared_stats(n: i32) -> int {
+    let xs = range(0,n).filter(x=>x%3!=0).filter(x=>x%5!=1).skip(2).take(50);
+    let total = xs.sum();
+    let count = xs.count();
+    let low = xs.min();
+    let high = xs.max();
+    let first = xs.nth(0);
+    total + high - low + 2 * first + count
+}

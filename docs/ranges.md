@@ -1,6 +1,6 @@
 # 整数範囲の集計
 
-## v0.93 の自動切り替え
+## v0.94 の自動切り替え
 
 ```sh
 python axiom.py check examples/adaptive_sum.ax --ir
@@ -20,14 +20,16 @@ echo 10 | python axiom.py run examples/adaptive_sum.ax
 
 ### map を含む場合
 
-[三次式の例](../examples/adaptive_map.ax) は3の倍数を除いて2件飛ばし、最大250件に `x*x*x - 2*x + 1` を適用して合計します。元の範囲が2件以下なら0、3〜29件なら逐次処理、30件以上なら数式と順位探索を使います。入力10のときは4、5、7、8が対象になり、合計は1000です。
+[三次式の例](../examples/adaptive_map.ax) は3の倍数を除いて2件飛ばし、最大250件に `x*x*x - 2*x + 1` を適用して合計します。元の範囲が2件以下なら0、3〜32件なら逐次処理、33件以上なら数式と順位探索を使います。入力10のときは4、5、7、8が対象になり、合計は1000です。
 
 ```sh
 python axiom.py check examples/adaptive_map.ax --ir
 echo 10 | python axiom.py run examples/adaptive_map.ax
 ```
 
-複数の `map` があれば、数式の評価には合成後の次数、逐次処理には元の各式の演算数を使います。[v0.93 の測定結果と推定式](range-v093.md) に具体例があります。
+v0.94 の `auto` では、逐次処理の負担を最適化後の式で見積もります。三次式は `(x*x-2)*x+1` に変わるため、掛け算が1回減ります。
+
+[map の合成例](../examples/fused_scan.ax) では、`skip(2)` を挟んだ `x+7` と `2*x-13` をまとめます。`python axiom.py check examples/fused_scan.ax --ir` の `after slicing, add` 行で、切り出し後に加算する式を確認できます。合成した式が元の値に戻る場合は変換を省き、展開の負担が大きい場合は元の計算順を保ちます。[v0.94 の性能比較](range-v094.md) に判断基準をまとめました。
 
 ## v0.90 の範囲探索
 

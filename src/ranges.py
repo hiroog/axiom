@@ -218,7 +218,9 @@ def explain_range(graph):
         result = shifted_sum(q, graph.values[src].bounds)
         rows.append(f'%{i}: sum({display(poly, "x")}) = ({display(result, "input")}) / {d}'
                     f' if %{src} is nonempty else 0')
-    for _, limit, action in _short_paths(graph, totals, progressions, windows):
+    for _, limit, action, maps in _short_paths(graph, totals, progressions, windows):
+        if maps is not None and any(graph.values[i].kind == 'map' for i in graph.live()):
+            rows.append('auto: after slicing, add ' + (' then '.join(maps) or 'x'))
         if action == 'bounded staged':
             rows.append(f'auto: take satisfied within {limit} source items or end -> staged')
         else:
@@ -455,22 +457,40 @@ def _emit_selection(lines, graph, i, src, poly, terms, indices):
     lines.append(f'    v{i} = {answer}')
 
 
-def _scan_budget(graph, terms, poly):
+def _map_cost(expr):
+    return 4 + 12 * expr.count('*') + 8 * (expr.count('+') + expr.count('-'))
+
+
+def _scan_maps(graph, poly):
+    """Choose arithmetic for retained values of a single range sum."""
+    if poly == X:
+        return ()
+    original = []
+    cursor = graph.values[graph.result].inputs[0]
+    while graph.values[cursor].kind != 'range':
+        node = graph.values[cursor]
+        if node.kind == 'map':
+            original.append(node.stage.polynomial.text)
+        cursor = node.inputs[0]
+    # Expanding a chain of squares can introduce more multiplications.
+    fused = horner(poly, 'x')
+    if _map_cost(fused) < sum(map(_map_cost, original)):
+        return (fused,)
+    return tuple(reversed(original))
+
+
+def _scan_budget(graph, terms, poly, maps):
     """Estimated rank-search cost divided by work per scanned item."""
-    # Endpoint evaluation uses the composed polynomial, while the staged
-    # loop executes the original operators even if some terms cancel.
+    # Charge the scan for the operations it will actually emit.
     degree = len(poly) - 1
     search = 1000 + (1200 + 80 * (degree - 1)) * len(terms)
-    per_item = 30
+    per_item = 30 + sum(map(_map_cost, maps))
     for i in graph.live():
         node = graph.values[i]
         if node.kind in ('clip', 'residue', 'exclude'):
             per_item += 20
         elif node.kind in ('skip', 'take'):
             per_item += 10
-        elif node.kind == 'map':
-            expr = node.stage.polynomial.text
-            per_item += 4 + 12 * expr.count('*') + 8 * (expr.count('+') + expr.count('-'))
     return min(128, search // per_item)
 
 
@@ -508,27 +528,28 @@ def _short_paths(graph, totals, progressions, windows):
         return
     if (result.inputs[0] == base and result.kind == 'sum'
             and not start.dynamic and abs(source.stride) > 1):
-        yield source, 4, 'prefix table'
+        yield source, 4, 'prefix table', None
     elif src in windows:
         _, skip, stop = windows[src]
         # Filters can only remove items. Even a large skip needs no scan.
         if skip:
-            yield source, skip, 'zero'
+            yield source, skip, 'zero', None
         # Constant sums and counts already use the cheap length formula.
         if len(poly) > 1 and len(terms) > 1:
-            budget = _scan_budget(graph, terms, poly)
+            maps = _scan_maps(graph, poly)
+            budget = _scan_budget(graph, terms, poly, maps)
             if skip < budget:
                 # The reference loop checks exhaustion on the next iteration.
                 if stop is not None and stop <= _guaranteed_matches(source, terms, budget - 1):
-                    yield source, budget, 'bounded staged'
+                    yield source, budget, 'bounded staged', maps
                 else:
-                    yield source, budget, 'staged'
+                    yield source, budget, 'staged', maps
 
 
 def _emit_short_paths(lines, graph, paths):
-    for source, limit, action in paths:
+    for source, limit, action, maps in paths:
         if action == 'bounded staged':
-            lines.extend(_range_body(graph, False))
+            lines.extend(_range_body(graph, False, scan_maps=maps))
             return True
         start, stop = source.bounds
         # len(range) <= limit iff the directed span is at most limit strides.
@@ -547,8 +568,7 @@ def _emit_short_paths(lines, graph, paths):
             lines.append(f'        span = {span}')
             lines.append(f'        return 0 if span <= 0 else {sums}[(span - 1) // {abs(step)}]')
         else:
-            # Reuse the reference lowering, including the original slice order.
-            lines.extend('    ' + line for line in _range_body(graph, False))
+            lines.extend('    ' + line for line in _range_body(graph, False, scan_maps=maps))
     return False
 
 
@@ -557,7 +577,7 @@ def lower_range(graph, mode):
     return '\n'.join(['def main(data):', *_range_body(graph, closed)])
 
 
-def _range_body(graph, closed):
+def _range_body(graph, closed, *, scan_maps=None):
     trees = {}
     if closed:
         graph, trees, _ = scalar_lowering(graph)
@@ -643,7 +663,7 @@ def _range_body(graph, closed):
             src, poly = selections[i]
             _emit_selection(lines, graph, i, src, poly, progressions[src], indices)
         elif node.kind in ('sum', 'count', 'min', 'max', 'nth') and not closed:
-            # Keep the original arithmetic and stage order for comparison.
+            # Explicit staged mode retains the original arithmetic and order.
             cursor = node.inputs[0]
             steps = []
             limits = []
@@ -662,7 +682,7 @@ def _range_body(graph, closed):
                         steps.append(f'        {counter} -= 1')
                 elif step.kind == 'clip':
                     steps.append(f'        if not (x {step.stage.op} {step.stage.value}): continue')
-                else:
+                elif scan_maps is None:
                     steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
             stride = graph.values[cursor].stride
@@ -674,7 +694,14 @@ def _range_body(graph, closed):
                 action = f"raise ValueError('nth({node.count}) out of range')" if node.kind == 'nth' else 'break'
                 lines.append(f'        if {exhausted}: {action}')
             lines.extend(reversed(steps))
-            if node.kind == 'nth':
+            if scan_maps is not None:
+                # Filters precede maps. Pure integer maps commute with slices,
+                # so only evaluate them for items that enter the sum.
+                for expr in scan_maps[:-1]:
+                    lines.append('        x = ' + expr)
+                increment = scan_maps[-1] if scan_maps else 'x'
+                lines.append(f'        v{i} += {increment}')
+            elif node.kind == 'nth':
                 lines.extend([f'        if v{i} == 0:', f'            v{i} = x',
                               '            break', f'        v{i} -= 1', '    else:',
                               f"        raise ValueError('nth({node.count}) out of range')"])

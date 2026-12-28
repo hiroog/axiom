@@ -38,7 +38,7 @@ n が100万のとき、5.305 µs から1.706 µs になりました。コンパ�
 
 ## 再測定
 
-Windows の CPython 3.12.16 で、[測定スクリプト](../benchmarks/bench_range_suite.py) を使い新旧を交互に各5プロセスで実行しました。起動と解析、入出力を除き、auto はサンプル1万回、追加例2,000回の平均を取り、5回の中央値を記録しました。Git 履歴に v0.92（`214d618`）がある v0.93 のルートから再測定できます。
+Windows の CPython 3.12.16 で、[測定スクリプト](../benchmarks/bench_range_suite.py) を使い新旧を交互に各5プロセスで実行しました。起動と解析、入出力を除き、auto はサンプル1万回、追加例2,000回の平均を取り、5回の中央値を記録しました。Git 履歴に v0.92（`214d618`）がある v0.93（`4bfc1f9`）のルートから再測定できます。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

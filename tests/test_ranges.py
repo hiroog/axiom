@@ -85,7 +85,7 @@ class RangeTests(unittest.TestCase):
     def test_map_cost_dispatch(self):
         src = 'range(0,n).filter(x=>x%3!=0).skip(2).take(250)'
         for expr, limit in [('2*x+1', 36), ('x*x', 41), ('x*x*x', 37),
-                            ('x*x*x-2*x+1', 29), ('x*x-x*x+x', 29)]:
+                            ('x*x*x-2*x+1', 32), ('x*x-x*x+x', 48)]:
             graph = plan(f'{src}.map(x=>{expr}).sum()')
             self.assertIn(f'auto: source length <= {limit} -> staged', explain_range(graph))
             fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
@@ -98,10 +98,35 @@ class RangeTests(unittest.TestCase):
                 self.assertEqual(fast(n), slow(n), (expr, n))
             self.assertEqual(calls, [3, limit])
 
+    def test_scan_fuses_maps_across_skip(self):
+        graph = parse((ROOT/'examples/fused_scan.ax').read_text())
+        code = lower_range(graph, 'auto')
+        self.assertIn('+= (2 * x + 1)', code)
+        self.assertNotIn('x = ', code)
+        self.assertNotIn('while ', code)
+        staged = lower_range(graph, 'staged')
+        self.assertIn('x = x + 7', staged)
+        self.assertIn('x = 2 * x - 13', staged)
+        for mode in ('auto', 'staged', 'discover'):
+            fn = compile_fn(graph, mode)
+            for n in (-1, 0, 3, 7, 31, 2**31-1):
+                xs = [x for x in range(min(n, 60)) if x%3]
+                self.assertEqual(fn(n), sum(2*x+1 for x in xs[2:10]))
+
+    def test_scan_eliminates_identity_map(self):
+        g = plan('range(0,n).filter(x=>x%3!=0).map(x=>x-9).skip(2)'
+                 '.map(x=>x+9).take(8).sum()')
+        self.assertIn('auto: after slicing, add x', explain_range(g))
+        self.assertNotIn('x = ', lower_range(g, 'auto'))
+        self.assertEqual(compile_fn(g, 'auto')(100), sum(x for x in range(4,15) if x%3))
+
     def test_mapped_bounded_take(self):
         graph = plan('range(n,-40,-2).filter(x=>x%3!=1).map(x=>x*x-4)'
                      '.skip(2).map(x=>x*x+1).take(8).sum()')
         self.assertIn('take satisfied', '\n'.join(explain_range(graph)))
+        code = lower_range(graph, 'auto')
+        self.assertLess(code.index('continue', code.index('if remaining')), code.index('x = x * x - 4'))
+        self.assertIn('+= x * x + 1', code)
         fast = compile_fn(graph, 'auto')
         for n in (-2**31, -37, -26, -7, 0, 41, 2**31-1):
             xs = [x for x in range(n, max(-40, n-60), -2) if x%3 != 1]

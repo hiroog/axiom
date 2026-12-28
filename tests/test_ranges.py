@@ -24,7 +24,8 @@ class RangeTests(unittest.TestCase):
         code = lower_range(graph, 'auto')
         self.assertEqual(code.count('def select'), 1)
         self.assertEqual(code.count('def prefix'), 1)
-        self.assertEqual(code.count('raise ValueError'), 1)
+        # The short scan and the large-input formula each check once.
+        self.assertEqual(code.count('raise ValueError'), 2)
         # Two cuts for the sum and one lookup for max. The left cut
         # already gives min and nth(0).
         calls = [t.func.id for t in ast.walk(ast.parse(code))
@@ -40,6 +41,51 @@ class RangeTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, r'min\(\) on empty range'):
                         fn(n)
 
+    def test_fused_stats_dispatch(self):
+        graph = parse((ROOT/'examples/shared_stats.ax').read_text())
+        self.assertIn('source length <= 37 -> fused loop', '\n'.join(explain_range(graph)))
+        fast, ref = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+        calls = []
+        def tracked_range(*args):
+            calls.append(args)
+            return range(*args)
+        fast.__globals__['range'] = tracked_range
+        for n in (10, 37, 38, 1000, 2**31-1):
+            self.assertEqual(fast(n), ref(n))
+        self.assertEqual(calls, [(0, 10, 1), (0, 37, 1)])
+
+    def test_fused_stats_bounded_map(self):
+        graph = parse((ROOT/'examples/fused_stats.ax').read_text())
+        code = lower_range(graph, 'auto')
+        self.assertIn('bounded -> fused loop', '\n'.join(explain_range(graph)))
+        self.assertNotIn('shared rank lookup', '\n'.join(explain_range(graph)))
+        self.assertEqual(code.count('for x in range'), 1)
+        self.assertEqual(lower_range(graph, 'staged').count('for x in range'), 5)
+        self.assertEqual(sum(isinstance(t, ast.Mult) for t in ast.walk(ast.parse(code))), 1)
+        self.assertNotIn('def select', code)
+        fast = compile_fn(graph, 'auto')
+        with self.assertRaisesRegex(ValueError, r'min\(\) on empty range'):
+            fast(2)
+        with self.assertRaisesRegex(ValueError, r'nth\(1\) out of range'):
+            fast(3)
+        for n in (5, 6, 8, 10, 2**31-1):
+            ys = [x*x-6*x for x in range(min(n, 20)) if x%3][1:6]
+            self.assertEqual(fast(n), sum(ys)+len(ys)+max(ys)-min(ys)+ys[1])
+
+    def test_fused_stats_negative_stride_and_error_order(self):
+        graph = plan('let xs=range(n,-7,-2).filter(x=>x%5!=0).take(9).skip(2); '
+                     'let a=xs.nth(3); let b=xs.map(x=>-x).max(); '
+                     'let c=xs.map(x=>x*x).sum(); let d=xs.nth(1); a+b+c+d')
+        self.assertIn('fused loop', '\n'.join(explain_range(graph)))
+        fast = compile_fn(graph, 'auto')
+        for n in range(-15, 80):
+            xs = [x for x in range(n,-7,-2) if x%5][:9][2:]
+            if len(xs) <= 3:
+                with self.assertRaisesRegex(ValueError, r'nth\(3\) out of range'):
+                    fast(n)
+            else:
+                self.assertEqual(fast(n), xs[3]-min(xs)+sum(x*x for x in xs)+xs[1])
+
     def test_shared_ranks_across_windows_and_maps(self):
         for step in (-6, -1, 1, 4):
             stop = -190 if step < 0 else 190
@@ -49,6 +95,7 @@ class RangeTests(unittest.TestCase):
                          'let c=zs.nth(2); let d=xs.count(); let e=xs.max(); '
                          'let f=zs.count(); a+b+c+d+e+f')
             self.assertEqual(lower_range(graph, 'auto').count('def select'), 1)
+            self.assertNotIn('fused loop', '\n'.join(explain_range(graph)))
             fn = compile_fn(graph, 'auto')
             for n in range(-70, 71, 5):
                 xs = [x for x in range(n,stop,step) if x%5 != 2]

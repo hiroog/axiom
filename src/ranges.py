@@ -175,10 +175,18 @@ def explain_range(graph):
     rows = []
     windows = _windows(graph, arrays)
     selections = _selections(graph, arrays)
+    fusion = _fusion_plan(graph, arrays, progressions, windows)
     count_windows = _count_windows(windows, totals, selections)
     for i, (src, start, stop) in windows.items():
         end = 'end' if stop is None else stop
         rows.append(f'%{i}: ranks [{start}, {end}) of %{src} in input order')
+    if fusion:
+        when = 'bounded' if fusion.test is None else f'source length <= {fusion.limit}'
+        rows.append(f'auto: {when} -> fused loop for ' +
+                    ', '.join(f'%{i}' for i in fusion.ops))
+        if fusion.test is None:
+            # No rank lookup is emitted when the loop is always bounded.
+            return rows
     for i, (src, poly) in selections.items():
         terms = progressions[src]
         method = 'binary search by count' if len(terms) > 1 else 'direct indexing'
@@ -571,18 +579,107 @@ def _short_paths(graph, totals, progressions, windows):
                     yield source, budget, 'staged', maps
 
 
+def _length_test(source, limit):
+    # Fold direction and offsets into one comparison for variable lengths.
+    start, stop = source.bounds
+    lo, hi = (start, stop) if source.stride > 0 else (stop, start)
+    cutoff = limit * abs(source.stride) + lo.offset - hi.offset
+    return f'data <= {cutoff}' if hi.dynamic else f'data >= {-cutoff}'
+
+
+@dataclass(frozen=True)
+class _Fusion:
+    ops: dict
+    limit: int
+    test: str | None
+
+
+def _fusion_plan(graph, arrays, progressions, windows):
+    """Price a single loop for reductions on the same filtered sequence."""
+    if not arrays:
+        return None
+    live = graph.live()
+    ops = {i: arrays[node.inputs[0]] for i, node in enumerate(graph.values)
+           if i in live and node.kind in ('sum', 'count', 'min', 'max', 'nth')}
+    if len(ops) < 2 or len({src for src, _ in ops.values()}) != 1:
+        return None
+    src = next(iter(ops.values()))[0]
+    terms = progressions[src]
+    # Direct indexing and arithmetic sums usually beat a scan on their own.
+    if len(terms) < 2 or not any(graph.values[i].kind in ('min', 'max', 'nth') for i in ops):
+        return None
+    source = graph.values[next(iter(terms)).base]
+    _, skip, stop = windows.get(src, (src, 0, None))
+    maps = {poly for i, (_, poly) in ops.items()
+            if graph.values[i].kind != 'count' and poly != X}
+    cost = 40 + 15 * len(ops) + sum(_map_cost(horner(p, 'x')) for p in maps)
+    cost += 20 * sum(graph.values[i].kind in ('clip', 'residue', 'exclude') for i in live)
+    limit = min(128, (1000 + 1200 * len(terms)) // cost)
+    if not limit:
+        return None
+    if stop is not None and stop <= _guaranteed_matches(source, terms, limit - 1):
+        return _Fusion(ops, limit, None)
+    start, end = source.bounds
+    if start.dynamic == end.dynamic:
+        if len(range(start.offset, end.offset, source.stride)) <= limit:
+            return _Fusion(ops, limit, None)
+        return None
+    if skip >= limit:
+        return None
+    return _Fusion(ops, limit, _length_test(source, limit))
+
+
+def _emit_fused_loop(lines, graph, ops, cursor, steps, limits):
+    """Use one position counter and one evaluation per distinct polynomial."""
+    stride = graph.values[cursor].stride
+    lines.append('    seen = 0')
+    for i in ops:
+        if graph.values[i].kind == 'sum':
+            lines.append(f'    v{i} = 0')
+    lines.append(f'    for x in range(lo{cursor}, hi{cursor}, {stride}):')
+    if limits:
+        lines.append('        if ' + ' or '.join(f'{c} == 0' for c in limits) + ': break')
+    lines.extend(reversed(steps))
+    values = {X: 'x'}
+    checks = []
+    checked = -1
+    for i, (_, poly) in ops.items():
+        node = graph.values[i]
+        kind = node.kind
+        if kind == 'count':
+            checks.append(f'    v{i} = seen')
+            continue
+        if poly not in values:
+            values[poly] = f'mapped{i}'
+            lines.append(f'        mapped{i} = {horner(poly, "x")}')
+        value = values[poly]
+        if kind == 'sum':
+            lines.append(f'        v{i} += {value}')
+            continue
+        if kind == 'nth':
+            index = node.count
+            lines.append(f'        if seen == {index}: v{i} = {value}')
+            reason = f'nth({index}) out of range'
+        else:
+            index = 0
+            op = '<' if kind == 'min' else '>'
+            lines.append(f'        if not seen or {value} {op} v{i}: v{i} = {value}')
+            reason = f'{kind}() on empty range'
+        # Check in source order, after the loop has established the length.
+        if index > checked:
+            checks.append(f"    if seen <= {index}: raise ValueError('{reason}')")
+            checked = index
+    lines.append('        seen += 1')
+    lines.extend(checks)
+
+
 def _emit_short_paths(lines, graph, paths):
     for source, limit, action, maps in paths:
         if action == 'bounded staged':
             lines.extend(_range_body(graph, False, scan_maps=maps))
             return True
         start, stop = source.bounds
-        # len(range) <= limit iff the directed span is at most limit strides.
-        # Fold offsets and direction so the hot path pays one comparison.
-        lo, hi = (start, stop) if source.stride > 0 else (stop, start)
-        cutoff = limit * abs(source.stride) + lo.offset - hi.offset
-        test = f'data <= {cutoff}' if hi.dynamic else f'data >= {-cutoff}'
-        lines.append(f'    if {test}:')
+        lines.append(f'    if {_length_test(source, limit)}:')
         if action == 'zero':
             lines.append('        return 0')
         elif action == 'prefix table':
@@ -602,7 +699,7 @@ def lower_range(graph, mode):
     return '\n'.join(['def main(data):', *_range_body(graph, closed)])
 
 
-def _range_body(graph, closed, *, scan_maps=None):
+def _range_body(graph, closed, *, scan_maps=None, fused=None):
     trees = {}
     if closed:
         graph, trees, _ = scalar_lowering(graph)
@@ -629,6 +726,13 @@ def _range_body(graph, closed, *, scan_maps=None):
     ranks, points, checked = {}, {}, {}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = []
+    fusion = _fusion_plan(graph, arrays, progressions, windows)
+    if fusion:
+        body = _range_body(graph, False, fused=fusion.ops)
+        if fusion.test is None:
+            return body
+        lines.append(f'    if {fusion.test}:')
+        lines.extend('    ' + line for line in body)
     if closed and _emit_short_paths(lines, graph, _short_paths(graph, totals, progressions, windows)):
         return lines
     cached = {}
@@ -697,6 +801,8 @@ def _range_body(graph, closed, *, scan_maps=None):
             _emit_selection(lines, graph, i, src, poly, progressions[src],
                             ranks, windows, points, checked)
         elif node.kind in ('sum', 'count', 'min', 'max', 'nth') and not closed:
+            if fused and i != next(iter(fused)):
+                continue
             # Explicit staged mode retains the original arithmetic and order.
             cursor = node.inputs[0]
             steps = []
@@ -716,9 +822,12 @@ def _range_body(graph, closed, *, scan_maps=None):
                         steps.append(f'        {counter} -= 1')
                 elif step.kind == 'clip':
                     steps.append(f'        if not (x {step.stage.op} {step.stage.value}): continue')
-                elif scan_maps is None:
+                elif scan_maps is None and not fused:
                     steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
+            if fused:
+                _emit_fused_loop(lines, graph, fused, cursor, steps, limits)
+                continue
             stride = graph.values[cursor].stride
             extreme = node.kind in ('min', 'max')
             initial = 'None' if extreme else str(node.count) if node.kind == 'nth' else '0'

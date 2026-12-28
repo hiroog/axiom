@@ -26,7 +26,7 @@ shared_stats のコンパイル時間は2.144 ms から1.474 ms、コンパイ�
 
 ## 再測定
 
-Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.94（`929667d`）を含む v0.95 のルートから実行できます。
+Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.94（`929667d`）を含む v0.95（`15f72d8`）のルートから実行できます。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

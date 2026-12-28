@@ -1,4 +1,4 @@
-# Axiom 0.97 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.98 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -9,6 +9,16 @@ Python版は Python 3.10 以降の標準ライブラリで動きます。ネイ�
 [設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
 
 ## 整数範囲から始める
+
+v0.98 では、集計を実行せずに `auto` の選択理由を確認できます。`--explain` で切り替え条件を、`--input` で指定した入力に対する選択を表示します。
+
+```sh
+python axiom.py check examples/shared_stats.ax --explain
+python axiom.py check examples/shared_stats.ax --input 37
+python axiom.py check examples/shared_stats.ax --input 38
+```
+
+この例では37でループ融合、38で数式を使います。[表示の読み方と適用範囲](docs/range-v098.md) に、走査上限と早期終了の根拠をまとめました。
 
 Python 版では、`range` の要素を配列に展開せずに集計できます。v0.97 の `auto` は同じ範囲から異なる条件で絞り込んだり、別々の位置を切り出したりする集計も、走査が短く済む場合に1本のループで処理します。[範囲式の仕様](docs/ranges.md) と [v0.97 の性能比較](docs/range-v097.md) に条件とコストをまとめました。
 

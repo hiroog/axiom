@@ -181,7 +181,7 @@ def explain_range(graph):
         end = 'end' if stop is None else stop
         rows.append(f'%{i}: ranks [{start}, {end}) of %{src} in input order')
     if fusion:
-        when = 'bounded' if fusion.test is None else f'source length <= {fusion.limit}'
+        when = 'bounded' if fusion.test is None else f'source length <= {fusion.cost.limit}'
         rows.append(f'auto: {when} -> fused loop for ' +
                     ', '.join(f'%{i}' for i in fusion.ops))
         if fusion.branches:
@@ -515,7 +515,17 @@ def _scan_maps(graph, poly):
     return tuple(reversed(original))
 
 
-def _scan_budget(graph, terms, poly, maps):
+@dataclass(frozen=True)
+class _ScanCost:
+    formula: int
+    per_item: int
+
+    @property
+    def limit(self):
+        return min(128, self.formula // self.per_item)
+
+
+def _scan_cost(graph, terms, poly, maps):
     """Estimated rank-search cost divided by work per scanned item."""
     # Charge the scan for the operations it will actually emit.
     degree = len(poly) - 1
@@ -527,7 +537,7 @@ def _scan_budget(graph, terms, poly, maps):
             per_item += 20
         elif node.kind in ('skip', 'take'):
             per_item += 10
-    return min(128, search // per_item)
+    return _ScanCost(search, per_item)
 
 
 def _guaranteed_matches(source, terms, budget):
@@ -573,7 +583,7 @@ def _short_paths(graph, totals, progressions, windows):
         # Constant sums and counts already use the cheap length formula.
         if len(poly) > 1 and len(terms) > 1:
             maps = _scan_maps(graph, poly)
-            budget = _scan_budget(graph, terms, poly, maps)
+            budget = _scan_cost(graph, terms, poly, maps).limit
             if skip < budget:
                 # The reference loop checks exhaustion on the next iteration.
                 if stop is not None and stop <= _guaranteed_matches(source, terms, budget - 1):
@@ -593,7 +603,7 @@ def _length_test(source, limit):
 @dataclass(frozen=True)
 class _Fusion:
     ops: dict
-    limit: int
+    cost: _ScanCost
     test: str | None
     branches: dict | None = None
 
@@ -617,18 +627,19 @@ def _branch_plan(graph, ops, progressions, windows):
     # Unsliced sources avoid the two rank lookups for slice boundaries.
     search = sum((1200 if src in windows else 800) * len(progressions[src])
                  if len(progressions[src]) > 1 else 400 for src in branches)
-    limit = min(128, search // work)
+    estimate = _ScanCost(search, work)
+    limit = estimate.limit
     if not limit:
         return None
     if all(stop is not None and stop <= _guaranteed_matches(source, progressions[src], limit)
            for src, (_, _, stop) in branches.items()):
-        return _Fusion(ops, limit, None, branches)
+        return _Fusion(ops, estimate, None, branches)
     start, end = source.bounds
     if start.dynamic == end.dynamic:
         if len(range(start.offset, end.offset, source.stride)) <= limit:
-            return _Fusion(ops, limit, None, branches)
+            return _Fusion(ops, estimate, None, branches)
         return None
-    return _Fusion(ops, limit, _length_test(source, limit), branches)
+    return _Fusion(ops, estimate, _length_test(source, limit), branches)
 
 
 def _fusion_plan(graph, arrays, progressions, windows):
@@ -653,19 +664,20 @@ def _fusion_plan(graph, arrays, progressions, windows):
             if graph.values[i].kind != 'count' and poly != X}
     cost = 40 + 15 * len(ops) + sum(_map_cost(horner(p, 'x')) for p in maps)
     cost += 20 * sum(graph.values[i].kind in ('clip', 'residue', 'exclude') for i in live)
-    limit = min(128, (1000 + 1200 * len(terms)) // cost)
+    estimate = _ScanCost(1000 + 1200 * len(terms), cost)
+    limit = estimate.limit
     if not limit:
         return None
     if stop is not None and stop <= _guaranteed_matches(source, terms, limit - 1):
-        return _Fusion(ops, limit, None)
+        return _Fusion(ops, estimate, None)
     start, end = source.bounds
     if start.dynamic == end.dynamic:
         if len(range(start.offset, end.offset, source.stride)) <= limit:
-            return _Fusion(ops, limit, None)
+            return _Fusion(ops, estimate, None)
         return None
     if skip >= limit:
         return None
-    return _Fusion(ops, limit, _length_test(source, limit))
+    return _Fusion(ops, estimate, _length_test(source, limit))
 
 
 def _emit_fused_loop(lines, graph, ops, cursor, steps, limits):

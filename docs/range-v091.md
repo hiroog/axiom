@@ -26,7 +26,7 @@
 
 ## 再測定
 
-Windows、CPython 3.12.16 で測定しました。v0.90 のコミット `863ef18` が Git 履歴にある状態で、v0.91 のルートから実行します。
+Windows、CPython 3.12.16 で測定しました。v0.90 のコミット `863ef18` が Git 履歴にある状態で、v0.91（`b977687`）のルートから実行します。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

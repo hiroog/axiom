@@ -219,7 +219,10 @@ def explain_range(graph):
         rows.append(f'%{i}: sum({display(poly, "x")}) = ({display(result, "input")}) / {d}'
                     f' if %{src} is nonempty else 0')
     for _, limit, action in _short_paths(graph, totals, progressions, windows):
-        rows.append(f'auto: source length <= {limit} -> {action}')
+        if action == 'bounded staged':
+            rows.append(f'auto: take satisfied within {limit} source items or end -> staged')
+        else:
+            rows.append(f'auto: source length <= {limit} -> {action}')
     return rows
 
 
@@ -452,7 +455,33 @@ def _emit_selection(lines, graph, i, src, poly, terms, indices):
     lines.append(f'    v{i} = {answer}')
 
 
-SHORT_SCAN_LIMIT = 32
+def _scan_budget(graph, terms):
+    """Estimated rank-search cost divided by work per scanned item."""
+    kinds = [graph.values[i].kind for i in graph.live()]
+    filters = sum(k in ('clip', 'residue', 'exclude') for k in kinds)
+    slices = sum(k in ('skip', 'take') for k in kinds)
+    # Relative costs calibrated on CPython. These affect speed only.
+    search = 1000 + 1200 * len(terms)
+    per_item = 30 + 20 * filters + 10 * slices
+    return min(128, search // per_item)
+
+
+def _guaranteed_matches(source, terms, budget):
+    """Lower bound for any prefix of exactly budget source items."""
+    matches = 0
+    for seq, weight in terms.items():
+        # A clipped progression need not cover the start of the range.
+        if seq.lo != MIN_BOUND or seq.hi != MAX_BOUND:
+            return 0
+        common = gcd(abs(source.stride), seq.step)
+        period = seq.step // common
+        # A compatible residue occurs once per period. A non-coprime
+        # stride may never hit it, so only subtract its worst case.
+        if weight < 0:
+            matches += weight * ((budget + period - 1) // period)
+        elif common == 1:
+            matches += weight * (budget // period)
+    return max(0, matches)
 
 
 def _short_paths(graph, totals, progressions, windows):
@@ -473,19 +502,28 @@ def _short_paths(graph, totals, progressions, windows):
             and not start.dynamic and abs(source.stride) > 1):
         yield source, 4, 'prefix table'
     elif src in windows:
-        skip = windows[src][1]
+        _, skip, stop = windows[src]
         # Filters can only remove items. Even a large skip needs no scan.
         if skip:
             yield source, skip, 'zero'
         # Counting already has a cheap clamped formula. Only a value sum
         # over several signed progressions needs expensive rank searches.
-        if (result.kind == 'sum' and skip < SHORT_SCAN_LIMIT and len(terms) > 1
+        if (result.kind == 'sum' and len(terms) > 1
                 and not any(graph.values[i].kind == 'map' for i in graph.live())):
-            yield source, SHORT_SCAN_LIMIT, 'staged'
+            budget = _scan_budget(graph, terms)
+            if skip < budget:
+                # The reference loop checks exhaustion on the next iteration.
+                if stop is not None and stop <= _guaranteed_matches(source, terms, budget - 1):
+                    yield source, budget, 'bounded staged'
+                else:
+                    yield source, budget, 'staged'
 
 
 def _emit_short_paths(lines, graph, paths):
     for source, limit, action in paths:
+        if action == 'bounded staged':
+            lines.extend(_range_body(graph, False))
+            return True
         start, stop = source.bounds
         # len(range) <= limit iff the directed span is at most limit strides.
         # Fold offsets and direction so the hot path pays one comparison.
@@ -505,6 +543,7 @@ def _emit_short_paths(lines, graph, paths):
         else:
             # Reuse the reference lowering, including the original slice order.
             lines.extend('    ' + line for line in _range_body(graph, False))
+    return False
 
 
 def lower_range(graph, mode):
@@ -531,8 +570,8 @@ def _range_body(graph, closed):
     size_only = _count_windows(windows, totals, selections)
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = []
-    if closed:
-        _emit_short_paths(lines, graph, _short_paths(graph, totals, progressions, windows))
+    if closed and _emit_short_paths(lines, graph, _short_paths(graph, totals, progressions, windows)):
+        return lines
     cached = {}
     indices = {}
 

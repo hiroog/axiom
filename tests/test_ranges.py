@@ -22,7 +22,8 @@ class RangeTests(unittest.TestCase):
         graph = parse((ROOT/'examples/adaptive_sum.ax').read_text())
         report = '\n'.join(explain_range(graph))
         self.assertIn('source length <= 2 -> zero', report)
-        self.assertIn('source length <= 32 -> staged', report)
+        self.assertIn('take satisfied within 48 source items or end -> staged', report)
+        self.assertNotIn('while ', lower_range(graph, 'auto'))
         fn = compile_fn(graph, 'auto')
         # Instrument the generated loop, including guards at both cutoffs.
         calls = []
@@ -33,7 +34,41 @@ class RangeTests(unittest.TestCase):
         for n in (-2**31, 2, 3, 10, 32, 33, 2**31-1):
             xs = [x for x in range(min(n, 60)) if x%3 != 0]
             self.assertEqual(fn(n), sum(xs[2:27]))
-        self.assertEqual(calls, [(0, n, 1) for n in (3, 10, 32)])
+        self.assertEqual(calls, [(0, n, 1) for n in (3, 10, 32, 33, 2**31-1)])
+
+    def test_cost_model_switches_at_scan_budget(self):
+        for mods, limit in [((3,), 48), ((3, 5), 64), ((3, 5, 7), 96), ((3, 3), 37)]:
+            filters = ''.join(f'.filter(x=>x%{m}!=0)' for m in mods)
+            graph = plan('range(n+3,3,-2)' + filters + '.skip(2).take(250).sum()')
+            self.assertIn(f'auto: source length <= {limit} -> staged', explain_range(graph))
+            fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+            calls = []
+            def tracked_range(*args):
+                calls.append(len(range(*args)))
+                return range(*args)
+            fast.__globals__['range'] = tracked_range
+            for n in (2*limit-1, 2*limit, 2*limit+1, 1000):
+                self.assertEqual(fast(n), slow(n))
+            self.assertEqual(calls, [limit, limit])
+
+    def test_take_requires_guaranteed_matches(self):
+        for src in ('range(n,0,-2).filter(x=>x%2!=0)',
+                    'range(0,n).filter(x=>x>200).filter(x=>x%3!=0)',
+                    'range(0,n).filter(x=>x%101==0).filter(x=>x%3!=0)'):
+            graph = plan(src + '.skip(1).take(2).sum()')
+            self.assertNotIn('take satisfied', '\n'.join(explain_range(graph)))
+            fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+            for n in (3, 49, 1000, 1001):
+                self.assertEqual(fast(n), slow(n))
+
+    def test_bounded_take_composes_slices(self):
+        graph = plan('range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=0)'
+                     '.take(25).skip(4).take(12).sum()')
+        self.assertIn('take satisfied', '\n'.join(explain_range(graph)))
+        fast = compile_fn(graph, 'auto')
+        for n in (0, 10, 100, 2**31-1):
+            xs = [x for x in range(n, max(0, n-128), -2) if x%3 and x%5]
+            self.assertEqual(fast(n), sum(xs[:25][4:][:12]))
 
     def test_adaptive_bounds_and_directions(self):
         for bounds in ('-3,n+7,5', '7,n-2,-3', 'n-2,8,3', 'n+7,-6,-4'):

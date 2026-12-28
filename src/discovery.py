@@ -221,8 +221,8 @@ def discover(graph, sample_fn, rules=(), *, history=()):
     if not graph.scalar:
         raise ValueError('discovery requires an i32 range function')
     live = graph.live()
-    if any(graph.values[i].kind in ('min', 'max', 'nth') for i in live):
-        return Discovery((), 'min/max/nth use the range backend')
+    if any(graph.values[i].kind in ('min', 'max', 'nth', 'skip', 'take') for i in live):
+        return Discovery((), 'range selections use the range backend')
     if any(graph.values[i].kind in ('clip', 'residue', 'exclude') or graph.values[i].stride != 1
            for i in live):
         return Discovery((), 'filtered or stepped ranges use the closed-form range backend')

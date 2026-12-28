@@ -32,7 +32,7 @@ STAGE = re.compile(r"""
 TRACE = re.compile(r'\.\s*trace\s*\(\s*\)\s*', re.ASCII)
 END = re.compile(r'\.\s*sum\s*\(\s*\)\s*', re.ASCII)
 RANGE_END = re.compile(r'\.\s*(count|min|max)\s*\(\s*\)\s*', re.ASCII)
-NTH = re.compile(r'\.\s*nth\s*\(\s*(-?[0-9]+)\s*\)\s*', re.ASCII)
+RANGE_INDEX = re.compile(r'\.\s*(nth|skip|take)\s*\(\s*(-?[0-9]+)\s*\)\s*', re.ASCII)
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 ARITHMETIC = {'+', '-', '*'}
 
@@ -163,7 +163,7 @@ class Graph:
                 raise ValueError('range aggregations support auto or staged')
             if mode == 'staged':
                 return 'staged'
-            if any(self.values[i].kind == 'nth' for i in self.live()):
+            if any(self.values[i].kind in ('nth', 'skip', 'take') for i in self.live()):
                 return 'range-index'
             if any(v.kind in ('min', 'max') for v in self.values):
                 return 'range-extrema'
@@ -205,7 +205,7 @@ class Graph:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
-            if node.kind in ('take', 'histogram', 'nth'):
+            if node.kind in ('take', 'skip', 'histogram', 'nth'):
                 args.append(str(node.count))
             label = ', '.join(labels[i])
             note = ' !io' if node.kind == 'trace' else ''
@@ -584,7 +584,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 raise ValueError('array operation on scalar int')
             if scalar and (match := RESIDUE.match(source, pos)):
                 if nodes[current].kind not in ('range', 'clip', 'residue', 'exclude'):
-                    raise ValueError('range remainder filters must precede map()')
+                    raise ValueError('range filters must precede map(), skip() and take()')
                 modulus, remainder = literal(match[2]), literal(match[4])
                 if not 0 <= remainder < modulus:
                     raise ValueError('expected 0 <= remainder < modulus')
@@ -632,11 +632,13 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 current = append(Value('sum', 'int', (current,)))
             elif scalar and (match := RANGE_END.match(source, pos)):
                 current = append(Value(match[1], 'int', (current,)))
-            elif scalar and (match := NTH.match(source, pos)):
-                digits = match[1].lstrip('0') or '0'
+            elif scalar and (match := RANGE_INDEX.match(source, pos)):
+                kind = match[1]
+                digits = match[2].lstrip('0') or '0'
                 if len(digits) > 10 or not 0 <= int(digits) < 2**31:
-                    raise ValueError('nth index must be in 0..2147483647')
-                current = append(Value('nth', 'int', (current,), count=int(digits)))
+                    raise ValueError(f'{kind} argument must be in 0..2147483647')
+                current = append(Value(kind, 'int' if kind == 'nth' else dtype,
+                                       (current,), count=int(digits)))
             elif match := TAKE.match(source, pos):
                 digits = match[1].lstrip('0') or '0'
                 if len(digits) > 10 or int(digits) >= 2**31:
@@ -661,7 +663,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 if scalar and stage.kind != 'map':
                     if (stage.kind != 'filter' or stage.op not in COMPARISONS
                             or nodes[current].kind not in ('range', 'clip', 'residue', 'exclude')):
-                        raise ValueError('range expects a bound or remainder filter before map()')
+                        raise ValueError('range filters must precede map(), skip() and take()')
                 stage_number += 1
                 try:
                     element, _ = stage.infer(dtype[1:-1])
@@ -813,7 +815,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     result = nodes[current].dtype
     if text and result.startswith('[') and nodes[current].kind != 'histogram':
         current = append(Value('collect', result, (current,)))
-    if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
+    if (entry or scalar) and result != 'int' and (scalar or nodes[current].kind not in ('take', 'collect', 'histogram')):
         if scalar:
             raise ValueError('expected sum(), count(), min(), max() or nth(index)')
         raise ValueError('expected a final sum() or sort().take(k)')

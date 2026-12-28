@@ -127,7 +127,7 @@ def _analyze(graph):
     needed = {graph.values[i].inputs[0] for i in live
               if graph.values[i].kind in ('sum', 'min', 'max', 'nth')}
     for i in reversed(range(len(graph.values))):
-        if i in needed and graph.values[i].kind == 'map':
+        if i in needed and graph.values[i].kind in ('map', 'skip', 'take'):
             needed.add(graph.values[i].inputs[0])
     arrays, totals, progressions = {}, {}, {}
     for i, node in enumerate(graph.values):
@@ -140,6 +140,10 @@ def _analyze(graph):
             progressions[i] = _filter_series(progressions[node.inputs[0]], node)
             # Keep maps in x until each progression supplies its own x = m*k+r.
             arrays[i] = (i, X)
+        elif node.kind in ('skip', 'take'):
+            src, poly = arrays[node.inputs[0]]
+            progressions[i] = progressions[src]
+            arrays[i] = (i, poly)
         elif node.kind == 'map':
             src, poly = arrays[node.inputs[0]]
             arrays[i] = (src, compose(node.stage.polynomial.coeffs, poly) if i in needed else None)
@@ -169,6 +173,11 @@ def shifted_sum(q, bounds):
 def explain_range(graph):
     arrays, totals, progressions = _analyze(graph)
     rows = []
+    windows = _windows(graph, arrays)
+    for i, (src, start, stop) in windows.items():
+        method = 'binary search by count' if len(progressions[src]) > 1 else 'direct indexing'
+        end = 'end' if stop is None else stop
+        rows.append(f'%{i}: ranks [{start}, {end}) of %{src} in input order ({method})')
     for i, (src, poly) in _selections(graph, arrays).items():
         terms = progressions[src]
         method = 'binary search by count' if len(terms) > 1 else 'direct indexing'
@@ -182,6 +191,10 @@ def explain_range(graph):
         source = graph.values[src]
         if not progressions[src]:
             rows.append(f'%{i}: 0 (empty intersection)')
+            continue
+        if src in windows:
+            operation = 'count' if graph.values[i].kind == 'count' else f'sum({display(poly, "x")})'
+            rows.append(f'%{i}: {operation} over slice %{src}')
             continue
         if source.kind != 'range' or source.stride != 1:
             parts = []
@@ -275,6 +288,82 @@ def _selections(graph, arrays):
     return result
 
 
+def _emit_ranks(lines, i, src, terms, indices):
+    """Emit the size and, for signed unions, a rank-to-value lookup."""
+    counts, prefixes = [], []
+    for j, (seq, weight) in enumerate(terms.items()):
+        label, period = indices[src, j]
+        first = f'(lo{label} * {seq.step} + {seq.residue})'
+        jump = seq.step * period
+        counts.append(f'({weight} * n{label})')
+        prefixes.append(f'({weight} * min(n{label}, max(0, (x - {first}) // {jump} + 1)))')
+    lines.append(f'    size{i} = ' + ' + '.join(counts))
+    # A single progression has constant-time indexing. After exclusions the
+    # signed prefix counts still add up to a monotone count of actual elements.
+    if len(terms) > 1:
+        lines.extend([f'    def prefix{i}(x):',
+                      '        return ' + ' + '.join(prefixes),
+                      f'    def select{i}(rank):',
+                      f'        if rank >= size{i}: return {MAX_BOUND}',
+                      f'        left, right = {MIN_BOUND}, {MAX_BOUND-1}',
+                      '        while left < right:',
+                      '            mid = (left + right) // 2',
+                      f'            if prefix{i}(mid) > rank:',
+                      '                right = mid',
+                      '            else:',
+                      '                left = mid + 1',
+                      '        return left'])
+
+    return first, jump
+
+
+def _windows(graph, arrays):
+    """Compose slices as half-open ranks, commuting through pure maps."""
+    windows = {}
+    for i, node in enumerate(graph.values):
+        if i not in arrays or node.kind not in ('skip', 'take'):
+            continue
+        parent, _ = arrays[node.inputs[0]]
+        src, start, stop = windows.get(parent, (parent, 0, None))
+        cut = start + node.count
+        if stop is not None:
+            cut = min(cut, stop)
+        if node.kind == 'skip':
+            start = cut
+        else:
+            stop = cut
+        windows[i] = src, start, stop
+    return windows
+
+
+def _emit_window(lines, graph, i, window, terms, indices):
+    src, start, stop = window
+    _emit_ranks(lines, i, src, terms, indices)
+    lo = f'min(size{i}, {start})'
+    hi = f'min(size{i}, {stop})' if stop is not None else f'size{i}'
+    if graph.values[next(iter(terms)).base].stride < 0:
+        lo, hi = f'size{i} - {hi}', f'size{i} - {lo}'
+    # Convert the two ranks once, then clip every signed term to the same
+    # value interval. Slicing the positive and negative terms separately
+    # would select the wrong values whenever an excluded element intervenes.
+    if len(terms) > 1:
+        lines.extend([f'    left{i} = select{i}({lo})', f'    right{i} = select{i}({hi})'])
+    else:
+        lines.extend([f'    left{i} = {lo}', f'    right{i} = {hi}'])
+    for j, seq in enumerate(terms):
+        parent, period = indices[src, j]
+        label = f'{i}_{j}'
+        first = f'(lo{parent} * {seq.step} + {seq.residue})'
+        jump = seq.step * period
+        for end, edge in (('lo', 'left'), ('hi', 'right')):
+            offset = f'{edge}{i}'
+            if len(terms) > 1:
+                offset = f'min(n{parent}, max(0, ({offset} - {first} + {jump-1}) // {jump}))'
+            lines.append(f'    {end}{label} = lo{parent} + {offset} * {period}')
+        lines.append(f'    n{label} = (hi{label} - lo{label}) // {period}')
+        indices[i, j] = label, period
+
+
 def _emit_selection(lines, graph, i, src, poly, terms, indices):
     """Select by zero-based rank in the filtered set, before applying the map."""
     node = graph.values[i]
@@ -285,33 +374,11 @@ def _emit_selection(lines, graph, i, src, poly, terms, indices):
     if not terms:
         lines.append(f'    {error}')
         return
-    counts, prefixes = [], []
-    for j, (seq, weight) in enumerate(terms.items()):
-        label, period = indices[src, j]
-        first = f'(lo{label} * {seq.step} + {seq.residue})'
-        jump = seq.step * period
-        counts.append(f'({weight} * n{label})')
-        prefixes.append(f'({weight} * min(n{label}, max(0, (x - {first}) // {jump} + 1)))')
-    lines.append(f'    size{i} = ' + ' + '.join(counts))
+    first, jump = _emit_ranks(lines, i, src, terms, indices)
     lines.append(f'    if size{i} <= {index}: {error}')
     if len(poly) == 1:
         lines.append(f'    v{i} = {poly[0]}')
         return
-
-    # A single progression has constant-time indexing. After exclusions the
-    # signed prefix counts still add up to a monotone count of actual elements.
-    if len(terms) > 1:
-        lines.extend([f'    def prefix{i}(x):',
-                      '        return ' + ' + '.join(prefixes),
-                      f'    def select{i}(rank):',
-                      f'        left, right = {MIN_BOUND}, {MAX_BOUND-1}',
-                      '        while left < right:',
-                      '            mid = (left + right) // 2',
-                      f'            if prefix{i}(mid) > rank:',
-                      '                right = mid',
-                      '            else:',
-                      '                left = mid + 1',
-                      '        return left'])
 
     def at(rank, suffix):
         x = f'select{i}({rank})' if len(terms) > 1 else f'({first} + ({rank}) * {jump})'
@@ -353,8 +420,10 @@ def lower_range(graph, mode):
     live = graph.live()
     arrays, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
     selections = _selections(graph, arrays) if closed else {}
+    windows = _windows(graph, arrays)
     summed_sources = {src for src, _ in totals.values() if progressions[src]}
     summed_sources.update(src for src, _ in selections.values() if progressions[src])
+    summed_sources.update(windows[i][0] for i in tuple(summed_sources) if i in windows)
     need_end = {src for src, poly in totals.values() if len(poly) > 1}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
@@ -424,11 +493,20 @@ def lower_range(graph, mode):
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
             steps = []
+            limits = []
             while graph.values[cursor].kind != 'range':
                 step = graph.values[cursor]
                 if step.kind in ('residue', 'exclude'):
                     skip = '==' if step.kind == 'exclude' else '!='
                     steps.append(f'        if x % {step.count} {skip} {step.integer}: continue')
+                elif step.kind in ('skip', 'take'):
+                    counter = f'remaining{cursor}'
+                    lines.append(f'    {counter} = {step.count}')
+                    if step.kind == 'skip':
+                        steps.append(f'        if {counter}: {counter} -= 1; continue')
+                    else:
+                        limits.append(counter)
+                        steps.append(f'        {counter} -= 1')
                 elif step.kind == 'clip':
                     steps.append(f'        if not (x {step.stage.op} {step.stage.value}): continue')
                 else:
@@ -438,6 +516,10 @@ def lower_range(graph, mode):
             extreme = node.kind in ('min', 'max')
             initial = 'None' if extreme else str(node.count) if node.kind == 'nth' else '0'
             lines.extend([f'    v{i} = {initial}', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
+            if limits:
+                exhausted = ' or '.join(f'{counter} == 0' for counter in limits)
+                action = f"raise ValueError('nth({node.count}) out of range')" if node.kind == 'nth' else 'break'
+                lines.append(f'        if {exhausted}: {action}')
             lines.extend(reversed(steps))
             if node.kind == 'nth':
                 lines.extend([f'        if v{i} == 0:', f'            v{i} = x',
@@ -454,7 +536,9 @@ def lower_range(graph, mode):
         elif node.kind in ('+', '-', '*') and not (closed and i in totals):
             left, right = node.inputs
             lines.append(f'    v{i} = {term(left)} {node.kind} {term(right)}')
-        if i in summed_sources:
+        if i in summed_sources and i in windows:
+            _emit_window(lines, graph, i, windows[i], progressions[i], indices)
+        elif i in summed_sources:
             for j, seq in enumerate(progressions[i]):
                 if node.kind == 'range' and node.stride == 1:
                     lines.append(f'    n{i} = max(0, hi{i} - lo{i})')

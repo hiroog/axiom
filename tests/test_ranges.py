@@ -18,6 +18,60 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_slice_sevens(self):
+        graph = parse((ROOT/'examples/slice_sevens.ax').read_text())
+        self.assertIn('ranks [100, 150)', '\n'.join(explain_range(graph)))
+        for mode in ('auto', 'discover', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in (-1, 0, 700, 706, 707, 1000, 1049, 1050, 10**9):
+                self.assertEqual(fn(n), sum(range(707, min(n+1,1051), 7)))
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_slice_order_and_overlapping_exclusions(self):
+        for step in (-5, -1, 1, 3):
+            stop = -45 if step < 0 else 45
+            for op in ('sum', 'count', 'min', 'max', 'nth'):
+                tail = 'nth(1)' if op == 'nth' else op+'()'
+                graph = plan(f'range(n,{stop},{step}).filter(x=>x%3!=0).filter(x=>x%5!=1)'
+                             '.take(14).skip(2).map(x=>x*x-7*x).take(7).skip(1).'+tail)
+                for mode in ('auto', 'staged'):
+                    fn = compile_fn(graph, mode)
+                    for n in range(-49, 50, 3):
+                        xs = [x for x in range(n,stop,step) if x%3 and x%5 != 1]
+                        ys = [x*x-7*x for x in xs[:14][2:]][:7][1:]
+                        if (op in ('min','max') and not ys) or (op == 'nth' and len(ys)<2):
+                            with self.assertRaises(ValueError):
+                                fn(n)
+                        else:
+                            expected = {'sum':sum, 'count':len, 'min':min, 'max':max,
+                                        'nth':lambda values: values[1]}[op](ys)
+                            self.assertEqual(fn(n), expected, (step, op, mode, n))
+
+    def test_shared_slice_and_empty_limits(self):
+        g = plan('let xs=range(n,-10,-2).filter(x=>x%3==1); let ys=xs.skip(1); '
+                 'let a=xs.sum(); let b=ys.take(3).sum(); let c=ys.count(); a+b+c')
+        for mode in ('auto', 'discover', 'staged'):
+            fn = compile_fn(g, mode)
+            for n in range(-15, 40):
+                xs = [x for x in range(n,-10,-2) if x%3 == 1]
+                self.assertEqual(fn(n), sum(xs)+sum(xs[1:4])+len(xs[1:]))
+            for steps in ('.take(0)', '.take(2).skip(3)', '.skip(0).skip(50)'):
+                self.assertEqual(compile_fn(plan('range(0,n)'+steps+'.count()'),mode)(20),0)
+                with self.assertRaisesRegex(ValueError, 'out of range'):
+                    compile_fn(plan('range(0,n)'+steps+'.nth(0)'),mode)(20)
+
+    def test_slice_giant_bounds_and_invalid_arguments(self):
+        g = plan('range(-2147483648,n+1).skip(2147483647).skip(2147483647).take(4).sum()')
+        self.assertEqual(compile_fn(g, 'auto')(2**31-1), 2**32-3)
+        for stage in ('skip(-1)', 'skip(n)', 'take()', 'take(2147483648)', 'take(1,2)',
+                      'skip(1).filter(x=>x>0)', 'take(1).filter(x=>x%2==1)'):
+            with self.assertRaises(ValueError):
+                plan(f'range(1,n).{stage}.sum()')
+        with self.assertRaises(ValueError):
+            plan('range(1,n).take(5)')
+
     def test_nth_multiple_and_boundaries(self):
         graph = parse((ROOT/'examples/nth_seven.ax').read_text())
         self.assertIn('nth(100)', explain_range(graph)[0])

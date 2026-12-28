@@ -33,7 +33,7 @@ fn f(n:i32) {
 
 ## 再測定
 
-Windows の CPython 3.12.16 で測定しました。Git の履歴に v0.89 のコミット `4908265` がある状態で、リポジトリのルートから実行します。
+Windows の CPython 3.12.16 で測定しました。Git の履歴に v0.89 のコミット `4908265` がある状態で、v0.90（`863ef18`）のリポジトリのルートから実行します。スクリプトは版ごとに比較対象が異なります。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

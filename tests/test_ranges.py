@@ -18,6 +18,44 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_adaptive_slice_dispatch(self):
+        graph = parse((ROOT/'examples/adaptive_sum.ax').read_text())
+        report = '\n'.join(explain_range(graph))
+        self.assertIn('source length <= 2 -> zero', report)
+        self.assertIn('source length <= 32 -> staged', report)
+        fn = compile_fn(graph, 'auto')
+        # Instrument the generated loop, including guards at both cutoffs.
+        calls = []
+        def tracked_range(*args):
+            calls.append(args)
+            return range(*args)
+        fn.__globals__['range'] = tracked_range
+        for n in (-2**31, 2, 3, 10, 32, 33, 2**31-1):
+            xs = [x for x in range(min(n, 60)) if x%3 != 0]
+            self.assertEqual(fn(n), sum(xs[2:27]))
+        self.assertEqual(calls, [(0, n, 1) for n in (3, 10, 32)])
+
+    def test_adaptive_bounds_and_directions(self):
+        for bounds in ('-3,n+7,5', '7,n-2,-3', 'n-2,8,3', 'n+7,-6,-4'):
+            src = f'range({bounds})'
+            for tail in ('.sum()', '.filter(x=>x%3!=1).skip(3).take(9).sum()',
+                         '.filter(x=>x%3!=1).take(8).skip(3).count()'):
+                graph = plan(src + tail)
+                fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+                for n in range(-190, 191):
+                    self.assertEqual(fast(n), slow(n), (src, tail, n))
+        graph = plan('range(-3,n+7,5).sum()')
+        self.assertIn('prefix table', '\n'.join(explain_range(graph)))
+
+    def test_adaptive_fallbacks(self):
+        src = 'range(0,n).filter(x=>x%3!=0).skip(2)'
+        for body in (src+'.count()', src+'.map(x=>x*x).sum()',
+                     'range(n,n+10,2).sum()', 'range(0,n).map(x=>x+1).sum()'):
+            self.assertNotIn('-> staged', '\n'.join(explain_range(plan(body))))
+        graph = plan(f'let xs={src}; let a=xs.count(); let b=xs.nth(0); a+b')
+        with self.assertRaisesRegex(ValueError, 'out of range'):
+            compile_fn(graph, 'auto')(1)
+
     def test_slice_length_without_rank_search(self):
         src = 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1)'
         for suffix in ('.skip(100).take(50).count()', '.map(x=>4).skip(3).sum()'):

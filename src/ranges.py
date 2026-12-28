@@ -218,6 +218,8 @@ def explain_range(graph):
         result = shifted_sum(q, graph.values[src].bounds)
         rows.append(f'%{i}: sum({display(poly, "x")}) = ({display(result, "input")}) / {d}'
                     f' if %{src} is nonempty else 0')
+    for _, limit, action in _short_paths(graph, totals, progressions, windows):
+        rows.append(f'auto: source length <= {limit} -> {action}')
     return rows
 
 
@@ -450,15 +452,74 @@ def _emit_selection(lines, graph, i, src, poly, terms, indices):
     lines.append(f'    v{i} = {answer}')
 
 
+SHORT_SCAN_LIMIT = 32
+
+
+def _short_paths(graph, totals, progressions, windows):
+    """Ordered shortcuts for a single reduction with input-dependent length."""
+    result = graph.values[graph.result]
+    if result.kind not in ('sum', 'count') or graph.result not in totals:
+        return
+    src, _ = totals[graph.result]
+    terms = progressions[src]
+    if not terms:
+        return
+    base = next(iter(terms)).base
+    source = graph.values[base]
+    start, stop = source.bounds
+    if start.dynamic == stop.dynamic:
+        return
+    if (result.inputs[0] == base and result.kind == 'sum'
+            and not start.dynamic and abs(source.stride) > 1):
+        yield source, 4, 'prefix table'
+    elif src in windows:
+        skip = windows[src][1]
+        # Filters can only remove items. Even a large skip needs no scan.
+        if skip:
+            yield source, skip, 'zero'
+        # Counting already has a cheap clamped formula. Only a value sum
+        # over several signed progressions needs expensive rank searches.
+        if (result.kind == 'sum' and skip < SHORT_SCAN_LIMIT and len(terms) > 1
+                and not any(graph.values[i].kind == 'map' for i in graph.live())):
+            yield source, SHORT_SCAN_LIMIT, 'staged'
+
+
+def _emit_short_paths(lines, graph, paths):
+    for source, limit, action in paths:
+        start, stop = source.bounds
+        # len(range) <= limit iff the directed span is at most limit strides.
+        # Fold offsets and direction so the hot path pays one comparison.
+        lo, hi = (start, stop) if source.stride > 0 else (stop, start)
+        cutoff = limit * abs(source.stride) + lo.offset - hi.offset
+        test = f'data <= {cutoff}' if hi.dynamic else f'data >= {-cutoff}'
+        lines.append(f'    if {test}:')
+        if action == 'zero':
+            lines.append('        return 0')
+        elif action == 'prefix table':
+            step = source.stride
+            sums = tuple(k * (2*start.offset + (k-1)*step) // 2 for k in range(1, limit+1))
+            end = stop.render('data')
+            span = f'{end} - {start.offset}' if step > 0 else f'{start.offset} - {end}'
+            lines.append(f'        span = {span}')
+            lines.append(f'        return 0 if span <= 0 else {sums}[(span - 1) // {abs(step)}]')
+        else:
+            # Reuse the reference lowering, including the original slice order.
+            lines.extend('    ' + line for line in _range_body(graph, False))
+
+
 def lower_range(graph, mode):
     closed = graph.strategy(mode) in ('closed-form', 'exact', 'range-extrema', 'range-index')
+    return '\n'.join(['def main(data):', *_range_body(graph, closed)])
+
+
+def _range_body(graph, closed):
     trees = {}
     if closed:
         graph, trees, _ = scalar_lowering(graph)
     if closed and graph.unbounded:
         affine = exact_affine(graph)
         if affine is not None:
-            return 'def main(data):\n    return ' + horner(affine, 'data')
+            return ['    return ' + horner(affine, 'data')]
     live = graph.live()
     arrays, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
     selections = _selections(graph, arrays) if closed else {}
@@ -469,7 +530,9 @@ def lower_range(graph, mode):
     need_end = {src for src, poly in totals.values() if len(poly) > 1}
     size_only = _count_windows(windows, totals, selections)
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
-    lines = ['def main(data):']
+    lines = []
+    if closed:
+        _emit_short_paths(lines, graph, _short_paths(graph, totals, progressions, windows))
     cached = {}
     indices = {}
 
@@ -594,7 +657,7 @@ def lower_range(graph, mode):
                     period = _emit_indices(lines, label, seq, graph.values[seq.base], i in need_end)
                     indices[i, j] = label, period
     lines.append(f'    return {term(graph.result)}')
-    return '\n'.join(lines)
+    return lines
 
 
 def benchmark(graph, compile_fn):

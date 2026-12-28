@@ -11,6 +11,8 @@ from src.ranges import Bound, RANGE, endpoint
 from src.polynomial import Expression, MAP, X, combine, parse_map
 
 BRACE = re.compile(CHAR + r'|[{}]')
+RESIDUE = re.compile(r'\.\s*filter\s*\(\s*([A-Za-z_]\w*)\s*=>\s*\1\s*%'
+                     r'\s*([0-9]+)\s*(==|!=)\s*([0-9]+)\s*\)\s*', re.ASCII)
 CHARS = re.compile(r'\.\s*chars\s*\(\s*\)\s*', re.ASCII)
 CLASSIFY = re.compile(r'\.\s*map\s*\(\s*([A-Za-z_]\w*)\s*\)\s*', re.ASCII)
 HIST = re.compile(r'\.\s*histogram\s*\(\s*([0-9]+)\s*\)\s*', re.ASCII)
@@ -29,6 +31,8 @@ STAGE = re.compile(r"""
 """, re.VERBOSE | re.ASCII)
 TRACE = re.compile(r'\.\s*trace\s*\(\s*\)\s*', re.ASCII)
 END = re.compile(r'\.\s*sum\s*\(\s*\)\s*', re.ASCII)
+RANGE_END = re.compile(r'\.\s*(count|min|max)\s*\(\s*\)\s*', re.ASCII)
+RANGE_INDEX = re.compile(r'\.\s*(nth|skip|take)\s*\(\s*(-?[0-9]+)\s*\)\s*', re.ASCII)
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 ARITHMETIC = {'+', '-', '*'}
 
@@ -94,6 +98,7 @@ class Value:
     bounds: tuple[Bound, ...] = ()
     condition: tuple = ()
     integer: int = 0
+    stride: int = 1
 
 
 @dataclass(frozen=True)
@@ -155,8 +160,15 @@ class Graph:
             return 'exact' if mode == 'auto' else 'staged'
         if self.scalar:
             if mode not in ('auto', 'staged'):
-                raise ValueError('range sums support auto or staged')
-            return 'closed-form' if mode == 'auto' else 'staged'
+                raise ValueError('range aggregations support auto or staged')
+            if mode == 'staged':
+                return 'staged'
+            live = self.live()
+            if any(self.values[i].kind in ('nth', 'skip', 'take') for i in live):
+                return 'range-index'
+            if any(self.values[i].kind in ('min', 'max') for i in live):
+                return 'range-extrema'
+            return 'closed-form'
         if mode not in ('auto', 'staged', 'fused'):
             raise ValueError('multiple operations require auto, staged or fused')
         if mode == 'staged':
@@ -185,11 +197,16 @@ class Graph:
                     args.append('optimized: ' + simplified)
             if node.bounds:
                 args = [bound.render('%0') for bound in node.bounds]
+                if node.stride != 1:
+                    args.append(str(node.stride))
+            if node.kind in ('residue', 'exclude'):
+                op = '!=' if node.kind == 'exclude' else '=='
+                args.append(f'x % {node.count} {op} {node.integer}')
             if node.stage and node.stage.polynomial:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
-            if node.kind in ('take', 'histogram'):
+            if node.kind in ('take', 'skip', 'histogram', 'nth'):
                 args.append(str(node.count))
             label = ', '.join(labels[i])
             note = ' !io' if node.kind == 'trace' else ''
@@ -566,6 +583,17 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 continue
             if not dtype.startswith('['):
                 raise ValueError('array operation on scalar int')
+            if scalar and (match := RESIDUE.match(source, pos)):
+                if nodes[current].kind not in ('range', 'clip', 'residue', 'exclude'):
+                    raise ValueError('range filters must precede map(), skip() and take()')
+                modulus, remainder = literal(match[2]), literal(match[4])
+                if not 0 <= remainder < modulus:
+                    raise ValueError('expected 0 <= remainder < modulus')
+                kind = 'exclude' if match[3] == '!=' else 'residue'
+                current = append(Value(kind, '[int]', (current,),
+                                       count=modulus, integer=remainder))
+                pos = match.end()
+                continue
             if scalar and (match := MAP.match(source, pos)):
                 poly, pos = parse_map(source, match, priority)
                 stage = Stage('map', polynomial=poly)
@@ -603,6 +631,15 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 continue
             elif match := END.match(source, pos):
                 current = append(Value('sum', 'int', (current,)))
+            elif scalar and (match := RANGE_END.match(source, pos)):
+                current = append(Value(match[1], 'int', (current,)))
+            elif scalar and (match := RANGE_INDEX.match(source, pos)):
+                kind = match[1]
+                digits = match[2].lstrip('0') or '0'
+                if len(digits) > 10 or not 0 <= int(digits) < 2**31:
+                    raise ValueError(f'{kind} argument must be in 0..2147483647')
+                current = append(Value(kind, 'int' if kind == 'nth' else dtype,
+                                       (current,), count=int(digits)))
             elif match := TAKE.match(source, pos):
                 digits = match[1].lstrip('0') or '0'
                 if len(digits) > 10 or int(digits) >= 2**31:
@@ -625,13 +662,16 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 else:
                     raise ValueError(f'unknown or malformed operation at character {pos+1}')
                 if scalar and stage.kind != 'map':
-                    raise ValueError('range sums support only arithmetic map stages')
+                    if (stage.kind != 'filter' or stage.op not in COMPARISONS
+                            or nodes[current].kind not in ('range', 'clip', 'residue', 'exclude')):
+                        raise ValueError('range filters must precede map(), skip() and take()')
                 stage_number += 1
                 try:
                     element, _ = stage.infer(dtype[1:-1])
                 except ValueError as error:
                     raise ValueError(f'stage {stage_number}: {error}') from error
-                current = append(Value(stage.kind, f'[{element}]', (current,), stage))
+                kind = 'clip' if scalar and stage.kind == 'filter' else stage.kind
+                current = append(Value(kind, f'[{element}]', (current,), stage))
             pos = match.end()
         return current, pos
 
@@ -711,9 +751,12 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
             value = conditional(tree, inputs)
             skip_to(offset)
         elif scalar and t.text == 'range' and (match := RANGE.match(source, t.start)):
-            bounds = tuple(endpoint(part, resolve) for part in match.groups())
+            bounds = tuple(endpoint(part, resolve) for part in match.groups()[:2])
+            stride = literal(match[3] or '1')
+            if stride == 0:
+                raise ValueError('range step must not be zero')
             inputs = (0,) if any(b.dynamic for b in bounds) else ()
-            value = append(Value('range', '[int]', inputs, bounds=bounds))
+            value = append(Value('range', '[int]', inputs, bounds=bounds, stride=stride))
             skip_to(match.end())
         elif t.kind in ('identifier', 'keyword'):
             # A named value at the end of a binding may be followed by
@@ -773,7 +816,9 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
     result = nodes[current].dtype
     if text and result.startswith('[') and nodes[current].kind != 'histogram':
         current = append(Value('collect', result, (current,)))
-    if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
+    if (entry or scalar) and result != 'int' and (scalar or nodes[current].kind not in ('take', 'collect', 'histogram')):
+        if scalar:
+            raise ValueError('expected sum(), count(), min(), max() or nth(index)')
         raise ValueError('expected a final sum() or sort().take(k)')
     declared = header.result
     if declared and declared != result:

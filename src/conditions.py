@@ -399,8 +399,8 @@ def _coupled_range(left, right, constant, pair):
         if left.get(key, 0) != right.get(key, 0):
             return _multivariate_range(left, right, constant)
 
-    # For P = ax² + bxy + cy² + dx + ey + f,
-    # 4aP = (2ax + by + d)² + (4ac-b²)y² + (4ae-2bd)y + 4af-d².
+    # For P = axﾂｲ + bxy + cyﾂｲ + dx + ey + f,
+    # 4aP = (2ax + by + d)ﾂｲ + (4ac-bﾂｲ)yﾂｲ + (4ae-2bd)y + 4af-dﾂｲ.
     # The cross coefficient is nonzero, so det >= 0 implies a,c != 0.
     det = 4*a*c - b*b
     if det < 0:
@@ -460,6 +460,21 @@ def _difference_range(left, right):
     return lo, hi, frozenset()
 
 
+def _narrow(facts, order, idx, cmp, k):
+    """Apply one comparison to branch-local intervals and ordering facts."""
+    if isinstance(k, tuple):
+        assumed = _assume(order or ({}, ()), idx, cmp, k[1])
+        if assumed is None:
+            return None
+        narrowed = _propagate(facts, assumed)
+    else:
+        value = restrict(facts.get(idx, UNKNOWN), cmp, k)
+        if value is None:
+            return None
+        assumed = order
+        narrowed = _propagate({**facts, idx: value}, order)
+    return (narrowed, assumed) if narrowed is not None else None
+
 def _analyze(tree, facts, order=None, relations=()):
     """Return a simplified expression and a conservative range of its result."""
     if tree[0] == 'ref':
@@ -480,18 +495,7 @@ def _analyze(tree, facts, order=None, relations=()):
     def branch(cmp):
         if difference != UNKNOWN and restrict(difference, cmp, 0) is None:
             return None
-        if isinstance(k, tuple):
-            assumed = _assume(order or ({}, ()), idx, cmp, k[1])
-            if assumed is None:
-                return None
-            narrowed = _propagate(facts, assumed)
-        else:
-            value = restrict(facts.get(idx, UNKNOWN), cmp, k)
-            if value is None:
-                return None
-            assumed = order
-            narrowed = _propagate({**facts, idx: value}, order)
-        return (narrowed, assumed) if narrowed is not None else None
+        return _narrow(facts, order, idx, cmp, k)
 
     positive, negative = branch(op), branch(NEGATE[op])
     if positive is None and negative is None:
@@ -628,59 +632,60 @@ def _equal_branch(t, inputs, groups, forms, slot):
     return result
 
 
-def _select_equal_result(expr, inputs, groups, values):
-    """Follow an inlined result only while the caller proves its tests."""
-    # Use original IR, never a copy specialized for a different use site.
+def _prune_result(tree, inputs, groups, facts, order):
+    """Keep undecided tests and prune their children with separate path facts."""
+    if tree[0] != 'if':
+        return tree
+    _, i, op, rhs, yes, no = tree
+    a = inputs[i]
+    right = rhs
+    if isinstance(rhs, tuple):
+        b = inputs[rhs[1]]
+        if groups.get(a, a) == groups.get(b, b):
+            branch = yes if OPS[op](0, 0) else no
+            return _prune_result(branch, inputs, groups, facts, order)
+        right = ('ref', b)
+
+    positive = _narrow(facts, order, a, op, right)
+    negative = _narrow(facts, order, a, NEGATE[op], right)
+    if positive is None:
+        return _prune_result(no, inputs, groups, facts, order)
+    if negative is None:
+        return _prune_result(yes, inputs, groups, facts, order)
+
+    left = _prune_result(yes, inputs, groups, *positive)
+    right = _prune_result(no, inputs, groups, *negative)
+    if left == right:
+        return left
+    if left is yes and right is no:
+        return tree
+    return ('if', i, op, rhs, left, right)
+
+
+def _select_result(expr, inputs, groups, values, shared, order=None, facts=None):
+    """Follow original IR, never a copy specialized for a different use site."""
     for _ in range(8):
         if expr[0] != 'ref':
             break
-        producer = values[inputs[expr[1]]]
+        value = inputs[expr[1]]
+        if value in shared:
+            break  # Another consumer still needs the original computation.
+        producer = values[value]
         if producer.kind != 'if':
             break
-        branch = producer.condition
-        while branch[0] == 'if':
-            _, i, op, rhs, yes, no = branch
-            if not isinstance(rhs, tuple):
-                return expr, inputs
-            a, b = producer.inputs[i], producer.inputs[rhs[1]]
-            if groups.get(a, a) != groups.get(b, b):
-                return expr, inputs
-            branch = yes if OPS[op](0, 0) else no
+        branch = _prune_result(producer.condition, producer.inputs, groups, facts or {}, order)
+        if branch is producer.condition:
+            break
+        # Bound the number of residual tests copied into each use site.
+        if branch[0] == 'if' and sum(1 for _ in tests(branch)) > 8:
+            break
         expr, inputs = branch, producer.inputs
     return expr, inputs
 
 
-def _zero_test(node, tree, ranges, forms, values):
+def _lower_comparison(node, tree, ranges, forms, values, shared):
     if tree[0] != 'if':
         return None
-    _, i, op, rhs, yes, no = tree
-    if yes[0] == 'if' or no[0] == 'if':
-        return None  # Avoid duplicating nested branches.
-    left = _operand_form(node.inputs[i], ranges, forms)
-    if isinstance(rhs, tuple):
-        right = _operand_form(node.inputs[rhs[1]], ranges, forms)
-    elif rhs == 0 or (rhs == 1 and op == '<'):
-        # Small helpers canonicalize integer <= 0 to < 1.
-        if rhs == 1:
-            op = '<='
-        right = {}
-    else:
-        return None
-    proof = _square_forest(left, right)
-    if proof:
-        sign, tests, groups = proof
-    elif op in ('==', '!=') and isinstance(rhs, tuple):
-        a, b = node.inputs[i], node.inputs[rhs[1]]
-        # Only equality matters for these two operators.
-        sign, tests, groups = 1, [(a, b)], {b: a}
-    else:
-        return None
-    # The difference is either zero or has the proven strict sign.
-    if OPS[op](0, 0) == OPS[op](sign, 0):
-        return None
-    if not OPS[op](0, 0):
-        yes, no = no, yes
-
     slots = {}
 
     def slot(v):
@@ -691,19 +696,93 @@ def _zero_test(node, tree, ranges, forms, values):
             return ('ref', slot(inputs[t[1]]))
         if t[0] == 'lit':
             return t
+        if t[0] == 'if':
+            _, i, op, rhs, yes, no = t
+            if isinstance(rhs, tuple):
+                rhs = remap(rhs, inputs)
+            return ('if', slot(inputs[i]), op, rhs, remap(yes, inputs), remap(no, inputs))
         return (t[0], remap(t[1], inputs), remap(t[2], inputs))
 
-    selected, inputs = _select_equal_result(yes, node.inputs, groups, values)
-    result = _equal_branch(selected, inputs, groups, forms, slot)
-    if not proof and result is None and selected is yes:
+    def lower_paths():
+        # Carry graph IDs, not caller-local slots, across inlined helpers.
+        if not any(values[v].kind == 'if' for v in node.inputs):
+            return None
+        changed = False
+
+        def visit(t, facts, order):
+            nonlocal changed
+            if t[0] != 'if':
+                selected, inputs = _select_result(t, node.inputs, {}, values, shared, order, facts)
+                changed |= selected is not t
+                return remap(selected, inputs)
+            _, idx, cmp, right, then, otherwise = t
+            left = node.inputs[idx]
+            if isinstance(right, tuple):
+                right = ('ref', node.inputs[right[1]])
+            positive = _narrow(facts, order, left, cmp, right)
+            negative = _narrow(facts, order, left, NEGATE[cmp], right)
+            if positive is None:
+                return visit(otherwise, facts, order)
+            if negative is None:
+                return visit(then, facts, order)
+            if isinstance(right, tuple):
+                right = ('ref', slot(right[1]))
+            return ('if', slot(left), cmp, right,
+                    visit(then, *positive), visit(otherwise, *negative))
+
+        facts = {v: ranges[v] for v in node.inputs if v in ranges and ranges[v] != UNKNOWN}
+        result = visit(tree, facts, None)
+        return replace(node, inputs=tuple(slots), condition=result) if changed else None
+
+    _, i, op, rhs, yes, no = tree
+    if yes[0] == 'if' or no[0] == 'if':
+        return lower_paths()
+    left = _operand_form(node.inputs[i], ranges, forms)
+    if isinstance(rhs, tuple):
+        right = _operand_form(node.inputs[rhs[1]], ranges, forms)
+    elif rhs == 0 or (rhs == 1 and op == '<'):
+        # Small helpers canonicalize integer <= 0 to < 1.
+        if rhs == 1:
+            op = '<='
+        right = {}
+    else:
+        return lower_paths()
+    proof = _square_forest(left, right)
+    if proof:
+        sign, tests, groups = proof
+        # The difference is either zero or has the proven strict sign.
+        if OPS[op](0, 0) == OPS[op](sign, 0):
+            return None
+        if not OPS[op](0, 0):
+            yes, no = no, yes
+        op = '=='
+    elif isinstance(rhs, tuple) and op in ('==', '!='):
+        a, b = node.inputs[i], node.inputs[rhs[1]]
+        if op == '!=':
+            op, yes, no = '==', no, yes
+        tests = [(a, b)]
+        groups = {b: a}
+    else:
+        return lower_paths()
+
+    positive = None if proof else _assume(({}, ()), a, op, b)
+    selected, inputs = _select_result(yes, node.inputs, groups, values, shared, positive)
+    result = None
+    if selected[0] != 'if':
+        result = _equal_branch(selected, inputs, groups, forms, slot)
+    other, other_inputs = no, node.inputs
+    if not proof:
+        negative = _assume(({}, ()), a, NEGATE[op], b)
+        other, other_inputs = _select_result(no, node.inputs, {}, values, shared, negative)
+    if not proof and result is None and selected is yes and other is no:
         return None
     if result is None:
         result = remap(selected, inputs)
-    fallback = remap(no, node.inputs)
+    fallback = remap(other, other_inputs)
     if result == fallback:
         return replace(node, inputs=tuple(slots), condition=result)
     for a, b in reversed(tests):
-        result = ('if', slot(a), '==', ('ref', slot(b)), result, fallback)
+        result = ('if', slot(a), op, ('ref', slot(b)), result, fallback)
     return replace(node, inputs=tuple(slots), condition=result)
 
 
@@ -721,11 +800,19 @@ def _scalar_pass(graph, lower):
     ranges = {0: I32} if graph.scalar else {}
     trees = {}
     replacements = {}
+    shared = set()
+    if lower:
+        seen = set()
+        for consumer in graph.values:
+            for v in consumer.inputs:
+                if v in seen:
+                    shared.add(v)
+                seen.add(v)
     forms = {} if any(n.kind == 'if' for n in graph.values) else None
     for i, node in enumerate(graph.values):
         tree = analyze_scalar_node(i, node, ranges, forms)
         if tree is not None:
-            if lower and (new := _zero_test(node, tree, ranges, forms, graph.values)):
+            if lower and (new := _lower_comparison(node, tree, ranges, forms, graph.values, shared)):
                 replacements[i] = new
                 tree = new.condition
             trees[i] = tree

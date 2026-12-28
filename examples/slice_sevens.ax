@@ -1,0 +1,7 @@
+fn slice_sevens(n: i32) -> int {
+    range(1, n + 1)
+        .filter(x => x % 7 == 0)
+        .skip(100)
+        .take(50)
+        .sum()
+}

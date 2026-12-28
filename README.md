@@ -1,21 +1,76 @@
-# Axiom 0.75 ｜ 配列処理を最適化するコンパイラ
+# Axiom 1.0 ｜ 配列と整数範囲を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
-[設計目標と、最適化を採用する前の3つの問い](VISION.md)
+Axiom は、配列や整数の範囲に対する処理を `.ax` ファイルに書き、JSON を入力して使う小さな言語です。集計の条件に応じて、数式で答えを求めたり、複数の処理を1回の走査にまとめたりします。
 
-Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
+[v1.0 のダウンロード](https://github.com/hiro512/axiom/releases/tag/v1.0) ・ [導入手順](docs/install.md) ・ [言語仕様](docs/language.md) ・ [リリースノート](CHANGELOG.md) ・ [設計目標](VISION.md)
 
-[設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
+## 最初の実行
 
-## 最初の実行とテスト
+Python 3.10 以降の標準ライブラリで動作します。ZIP を展開し、`axiom.py` のあるフォルダで実行してください。環境に応じて `python` を `python3` または `py` に読み替えます。
+
+```sh
+python axiom.py --version
+echo "[-2,0,3,4]" | python axiom.py run examples/positive.ax
+```
+
+バージョンは `Axiom 1.0`、計算結果は `14` です。[positive.ax](examples/positive.ax) では正の数だけを2倍して足します。
+
+```axiom
+fn double_positive(data: [i32]) -> int {
+    data.filter(x => x > 0).map(x => x * 2).sum()
+}
+```
+
+| 次に試すこと | ガイド |
+| --- | --- |
+| 自分の関数を書いて実行する | [型・構文・入出力](docs/language.md) |
+| 最適化の選択理由を調べる | [実行前のプレビュー](docs/range-v098.md) |
+| 単独の Python ファイルや実行ファイルを作る | [ビルド手順](docs/install.md) |
+| 検証結果と制限を確認する | [v1.0 リリースノート](CHANGELOG.md) ・ [v0.99 の性能比較](docs/release-v099.md) |
+
+## v0.99 の総合検証
+
+[検証結果と再現手順](docs/release-v099.md) に、全サンプルの動作確認、整数範囲の性能比較、未検証のネイティブ機能をまとめました。日本語 Windows で Python 版のビルド出力をファイルに保存したときに、文字コードの違いで起動できない問題も修正しました。
+
+## 整数範囲から始める
+
+v0.98 では、集計を実行せずに `auto` の選択理由を確認できます。`--explain` で切り替え条件を、`--input` で指定した入力に対する選択を表示します。
+
+```sh
+python axiom.py check examples/shared_stats.ax --explain
+python axiom.py check examples/shared_stats.ax --input 37
+python axiom.py check examples/shared_stats.ax --input 38
+```
+
+この例では37でループ融合、38で数式を使います。[表示の読み方と適用範囲](docs/range-v098.md) に、走査上限と早期終了の根拠をまとめました。
+
+Python 版では、`range` の要素を配列に展開せずに集計できます。v0.97 の `auto` は同じ範囲から異なる条件で絞り込んだり、別々の位置を切り出したりする集計も、走査が短く済む場合に1本のループで処理します。[範囲式の仕様](docs/ranges.md) と [v0.97 の性能比較](docs/range-v097.md) に条件とコストをまとめました。
+
+| やりたいこと | サンプル |
+| --- | --- |
+| 条件に合う整数を合計する | [偶数](examples/even_sum.ax) ・ [3の倍数を除外](examples/exclude_threes.ax) |
+| 刻み幅や順序を変える | [正の刻み](examples/stepped_sum.ax) ・ [降順](examples/countdown.ax) |
+| 件数や最大値を求める | [count](examples/count_threes.ax) ・ [max](examples/max_seven.ax) |
+| 同じ範囲で複数の集計を行う | [合計・件数・最小値・最大値・先頭の値](examples/shared_stats.ax) |
+| 変換した値を1回の走査で集計する | [二次式とループ融合](examples/fused_stats.ax) |
+| 複数の条件で絞り込んで集計する | [異なる filter と skip・take](examples/branched_stats.ax) |
+| 指定位置の値や部分範囲を取り出す | [nth](examples/nth_seven.ax) ・ [skip と take](examples/slice_sevens.ax) |
+| 入力に応じた切り替えを確認する | [短い範囲の合計](examples/adaptive_sum.ax) ・ [三次式の合計](examples/adaptive_map.ax) ・ [map の合成](examples/fused_scan.ax) |
+
+## 配列の並べ替えとテスト
 
 ```sh
 echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python3 axiom.py run examples/smallest.ax
 python3 -m unittest
+python3 bootstrap.py --check
+python3 benchmarks/check_examples.py
 ```
 
 最初のコマンドは小さい順に10件を返します。期待値は `[-5, 0, 1, 2, 3, 3, 4, 6, 7, 8]` です。
+
+`check_examples.py` は各サンプルの Python コードを一時ディレクトリに書き出し、単独実行の結果を参照実装と照合します。C 版に対応するサンプルではソース生成も確認します。
 
 ### Ubuntu 24.04 でネイティブ機能もテストする
 
@@ -39,9 +94,21 @@ python3 -m unittest -v
 - [benchmarks/](benchmarks/) の計測は `python3 -m benchmarks.bench_incremental` のように実行します。[過去の計測結果](benchmarks/results/) は CSV で保存しています。
 - [docs/](docs/) に言語仕様と最適化の解説があります。
 
-## 編集しながら差分コンパイルする
+## 関数をまたぐ最適化
+
+v0.80 は複数の処理で共有する戻り値の重複計算を抑えます。[v0.75 との統合評価](docs/caller-v080.md) では、6プログラム・24条件で実行時間を比較し、コンパイル時間とメモリ使用量も測定しました。
+
+v0.79 では [到達不能な枝の除去](docs/incremental.md#到達不能な枝の除去) を拡張しました。呼び出し先の最初の条件が未確定でも、その奥で実行されないと証明できる処理を省けます。
+
+v0.78 では [関数をまたぐ値域の推論](docs/incremental.md#関数をまたぐ値域の推論) に対応しました。`x > 10` の枝だけで使う戻り値を計算するとき、呼び出し先の `x > 0` の判定を省けます。
+
+v0.77 では [関数をまたぐ推移律](docs/incremental.md#関数をまたぐ推移律) に対応しました。呼び出し側で `a > b` と `b > c` が確定した枝では、呼び出し先の `a > c` の判定を省けます。
+
+v0.76 では [関数をまたぐ不等式の伝播](docs/incremental.md#関数をまたぐ不等式の伝播) に対応しました。例えば、呼び出し側で `x > y` と分かる枝では、呼び出し先の `y < x` の再判定を省けます。
 
 v0.75 では [関数をまたぐ等式の伝播](docs/incremental.md#関数をまたぐ等式の伝播) に対応しました。戻り値を使う枝で引数が等しいと分かれば、呼び出し先での再比較や不要な計算を省けます。
+
+## 編集しながら差分コンパイルする
 
 v0.74 では [分岐内の多項式の簡約](docs/incremental.md#分岐内の多項式の簡約) に対応しました。等式を使って一変数にまとめた式をホーナー法で計算し、両方の枝が同じ式になれば比較も省きます。
 
@@ -297,6 +364,174 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 条件に合う範囲の一部を集計する（Python版）
+
+v0.89 の `skip(100).take(50)` は、先頭の100件を飛ばして次の最大50件を使います。以下の例で n が1050以上なら、707から1050までの7の倍数の合計は43,925です。
+
+```axiom
+fn slice_sevens(n: i32) -> int {
+    range(1, n + 1)
+        .filter(x => x % 7 == 0)
+        .skip(100)
+        .take(50)
+        .sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/slice_sevens.ax
+python axiom.py check examples/slice_sevens.ax --ir
+python axiom.py bench examples/slice_sevens.ax
+```
+
+[順序、空の範囲、除外条件の扱いと測定結果](docs/ranges.md#範囲の一部を使う)
+
+## 指定位置の整数を取り出す（Python版）
+
+v0.88 の `nth(index)` は絞り込み後の先頭を0として数えます。次の例では7の倍数の101番目、つまり707を取り出します。
+
+```axiom
+fn nth_seven(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 7 == 0).nth(100)
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/nth_seven.ax
+python axiom.py check examples/nth_seven.ax --ir
+python axiom.py bench examples/nth_seven.ax
+```
+
+n が706以下の場合は範囲外エラーです。[逆順・除外条件の扱いと測定結果](docs/ranges.md#指定位置の値を取得する)
+
+## 範囲の最小値と最大値（Python版）
+
+v0.87 では、`range` の候補から `min()` と `max()` を求められます。例えば、1から n までの7の倍数の最大値は次のように書けます。
+
+```axiom
+fn max_seven(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 7 == 0).max()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/max_seven.ax
+python axiom.py check examples/max_seven.ax --ir
+python axiom.py bench examples/max_seven.ax
+```
+
+結果は `999999994` です。n が7未満なら候補がないためエラーになります。[除外条件や二次式への対応と実測結果](docs/ranges.md#最小値と最大値)
+
+## 条件を満たす整数の件数（Python版）
+
+v0.86 では、`range` に対する `count()` で件数を直接求められます。次の例では3の倍数の件数から15の倍数の件数を引きます。
+
+```axiom
+fn count_threes(n: i32) -> int {
+    range(1, n + 1)
+        .filter(x => x % 3 == 0)
+        .filter(x => x % 5 != 0)
+        .count()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/count_threes.ax
+python axiom.py check examples/count_threes.ax --ir
+python axiom.py bench examples/count_threes.ax
+```
+
+結果は `266666667` です。[件数と合計の併用、制約、実測結果](docs/ranges.md#条件を満たす整数の件数)
+
+## 刻み幅を指定した範囲の合計（Python版）
+
+v0.85 では、5刻みの範囲や逆順の範囲をループなしで合計できます。
+
+```axiom
+fn stepped_sum(n: i32) -> int {
+    range(1, n, 5).sum()
+}
+```
+
+```sh
+echo 12 | python axiom.py run examples/stepped_sum.ax
+echo 10 | python axiom.py run examples/countdown.ax
+```
+
+最初の例は `1 + 6 + 11 = 18`、次の例は `range(10, 0, -1)` の合計で55です。刻み幅には0以外の符号付き32ビット整数リテラルを指定します。[絞り込みとの組み合わせと実測結果](docs/ranges.md#正負の刻み幅)
+
+## 除外条件のある合計（Python版）
+
+v0.84 では、3の倍数を除いた合計を、全体の和から3の倍数の和を引いて求めます。
+
+```axiom
+fn exclude_threes(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 3 != 0).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/exclude_threes.ax
+python axiom.py check examples/exclude_threes.ax --ir
+python axiom.py bench examples/exclude_threes.ax
+```
+
+`x != 5` のように1つの値も除外できます。[条件が重なる場合の計算と展開上限](docs/ranges.md#除外条件のある合計)
+
+## 複数の余り条件をまとめる（Python版）
+
+v0.83 では、2の倍数かつ3の倍数を選ぶ次の式を、6の倍数の和に変換します。
+
+```axiom
+fn multiples_of_six(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 == 0).filter(x => x % 3 == 0).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/multiples_of_six.ax
+python axiom.py check examples/multiples_of_six.ax --ir
+python axiom.py bench examples/multiples_of_six.ax
+```
+
+余りが0以外でも使えます。条件が両立しなければ合計は0です。[変換の仕組みと測定結果](docs/ranges.md#複数の余り条件をまとめる)
+
+## 比較で範囲を絞り込む（Python版）
+
+v0.82 では、次の式を101から n までの等差数列の和に変換します。n が100以下なら結果は0です。
+
+```axiom
+fn above_100(n: i32) -> int {
+    range(1, n + 1).filter(x => x > 100).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/above_100.ax
+python axiom.py check examples/above_100.ax --ir
+python axiom.py bench examples/above_100.ax
+```
+
+[比較条件の組み合わせと実測結果](docs/ranges.md#比較で上下限を絞り込む)
+
+## 余りで絞り込んだ整数の合計（Python版）
+
+v0.81 では、例えば1から n までの偶数の合計をループなしで計算できます。
+
+```axiom
+fn even_sum(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 2 == 0).sum()
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/even_sum.ax
+python axiom.py check examples/even_sum.ax --ir
+python axiom.py bench examples/even_sum.ax
+```
+
+結果は `250000000500000000` です。余りで絞り込んだ後に多項式の `map` も使えます。[変換の条件と実測結果](docs/ranges.md#余りで絞り込む)
 
 ## 連続整数の合計からループを消す（Python版）
 

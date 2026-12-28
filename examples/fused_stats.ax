@@ -1,0 +1,10 @@
+fn fused_stats(n: i32) -> int {
+    let xs = range(0,n).filter(x=>x%3!=0).skip(1).take(5);
+    let ys = xs.map(x=>x*x-6*x);
+    let total = ys.sum();
+    let count = xs.count();
+    let low = ys.min();
+    let high = ys.max();
+    let second = ys.nth(1);
+    total + count + high - low + second
+}

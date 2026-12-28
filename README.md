@@ -1,12 +1,34 @@
-# Axiom 0.99 ｜ 配列処理を最適化するコンパイラ
+# Axiom 1.0 ｜ 配列と整数範囲を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
-[設計目標と、最適化を採用する前の3つの問い](VISION.md)
+Axiom は、配列や整数の範囲に対する処理を `.ax` ファイルに書き、JSON を入力して使う小さな言語です。集計の条件に応じて、数式で答えを求めたり、複数の処理を1回の走査にまとめたりします。
 
-Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
+[v1.0 のダウンロード](https://github.com/hiro512/axiom/releases/tag/v1.0) ・ [導入手順](docs/install.md) ・ [言語仕様](docs/language.md) ・ [リリースノート](CHANGELOG.md) ・ [設計目標](VISION.md)
 
-[設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
+## 最初の実行
+
+Python 3.10 以降の標準ライブラリで動作します。ZIP を展開し、`axiom.py` のあるフォルダで実行してください。環境に応じて `python` を `python3` または `py` に読み替えます。
+
+```sh
+python axiom.py --version
+echo "[-2,0,3,4]" | python axiom.py run examples/positive.ax
+```
+
+バージョンは `Axiom 1.0`、計算結果は `14` です。[positive.ax](examples/positive.ax) では正の数だけを2倍して足します。
+
+```axiom
+fn double_positive(data: [i32]) -> int {
+    data.filter(x => x > 0).map(x => x * 2).sum()
+}
+```
+
+| 次に試すこと | ガイド |
+| --- | --- |
+| 自分の関数を書いて実行する | [型・構文・入出力](docs/language.md) |
+| 最適化の選択理由を調べる | [実行前のプレビュー](docs/range-v098.md) |
+| 単独の Python ファイルや実行ファイルを作る | [ビルド手順](docs/install.md) |
+| 検証結果と制限を確認する | [v1.0 リリースノート](CHANGELOG.md) ・ [v0.99 の性能比較](docs/release-v099.md) |
 
 ## v0.99 の総合検証
 
@@ -37,7 +59,7 @@ Python 版では、`range` の要素を配列に展開せずに集計できま�
 | 指定位置の値や部分範囲を取り出す | [nth](examples/nth_seven.ax) ・ [skip と take](examples/slice_sevens.ax) |
 | 入力に応じた切り替えを確認する | [短い範囲の合計](examples/adaptive_sum.ax) ・ [三次式の合計](examples/adaptive_map.ax) ・ [map の合成](examples/fused_scan.ax) |
 
-## 最初の実行とテスト
+## 配列の並べ替えとテスト
 
 ```sh
 echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python3 axiom.py run examples/smallest.ax

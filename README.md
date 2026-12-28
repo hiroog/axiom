@@ -1,4 +1,4 @@
-# Axiom 0.98 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.99 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,10 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
+
+## v0.99 の総合検証
+
+[検証結果と再現手順](docs/release-v099.md) に、全サンプルの動作確認、整数範囲の性能比較、未検証のネイティブ機能をまとめました。日本語 Windows で Python 版のビルド出力をファイルに保存したときに、文字コードの違いで起動できない問題も修正しました。
 
 ## 整数範囲から始める
 
@@ -38,9 +42,13 @@ Python 版では、`range` の要素を配列に展開せずに集計できま�
 ```sh
 echo "[12,3,1,-5,8,7,0,4,3,6,2,11]" | python3 axiom.py run examples/smallest.ax
 python3 -m unittest
+python3 bootstrap.py --check
+python3 benchmarks/check_examples.py
 ```
 
 最初のコマンドは小さい順に10件を返します。期待値は `[-5, 0, 1, 2, 3, 3, 4, 6, 7, 8]` です。
+
+`check_examples.py` は各サンプルの Python コードを一時ディレクトリに書き出し、単独実行の結果を参照実装と照合します。C 版に対応するサンプルではソース生成も確認します。
 
 ### Ubuntu 24.04 でネイティブ機能もテストする
 

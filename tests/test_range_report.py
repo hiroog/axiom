@@ -19,6 +19,31 @@ def cli(*args):
 
 
 class RangeReportTests(unittest.TestCase):
+    def test_unused_extrema_do_not_change_strategy(self):
+        graph = parse('fn f(n:i32){let unused=range(0,n).min(); range(0,n).sum()}')
+        self.assertEqual(graph.strategy('auto'), 'closed-form')
+        self.assertEqual(compile_fn(graph, 'auto')(0), 0)
+
+    def test_constant_selections_check_length_without_lookup(self):
+        from src.ranges import explain_range, lower_range
+        for operation in ('min()', 'max()', 'nth(2)'):
+            for window in ('', '.skip(1).take(4)'):
+                graph = parse('fn f(n:i32){range(n,0,-2).filter(x=>x%3!=0)'
+                              + window + '.map(x=>x*x-x*x+7).' + operation + '}')
+                self.assertIn('length check only', range_report(graph, 12))
+                self.assertIn('length check only', '\n'.join(explain_range(graph)))
+                self.assertNotIn('def select', lower_range(graph, 'auto'))
+                fast, ref = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+                for n in range(-1, 20):
+                    try:
+                        answer = ref(n)
+                    except ValueError as error:
+                        with self.assertRaises(ValueError) as failure:
+                            fast(n)
+                        self.assertEqual(str(failure.exception), str(error))
+                    else:
+                        self.assertEqual(fast(n), answer)
+
     def test_cli_preview_and_compatibility(self):
         args = ('check', 'examples/shared_stats.ax')
         plain = cli(*args)

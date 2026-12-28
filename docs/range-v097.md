@@ -29,7 +29,7 @@
 
 ## 再測定
 
-Windows の CPython 3.12.16 で測定しました。v0.96（`676250f`）を含む Git 履歴がある v0.97 のルートから実行できます。
+Windows の CPython 3.12.16 で測定しました。v0.96（`676250f`）を含む Git 履歴がある v0.97（`895c44e`）のルートから実行できます。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

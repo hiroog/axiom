@@ -163,9 +163,10 @@ class Graph:
                 raise ValueError('range aggregations support auto or staged')
             if mode == 'staged':
                 return 'staged'
-            if any(self.values[i].kind in ('nth', 'skip', 'take') for i in self.live()):
+            live = self.live()
+            if any(self.values[i].kind in ('nth', 'skip', 'take') for i in live):
                 return 'range-index'
-            if any(v.kind in ('min', 'max') for v in self.values):
+            if any(self.values[i].kind in ('min', 'max') for i in live):
                 return 'range-extrema'
             return 'closed-form'
         if mode not in ('auto', 'staged', 'fused'):

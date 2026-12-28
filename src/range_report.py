@@ -111,6 +111,8 @@ def range_report(graph, n=None):
             rows.append('Different source ranges prevent a single shared scan.')
         if not any(terms[src] for src in used):
             rows.append('Filters have an empty intersection.')
+        elif selections and all(len(poly) == 1 for _, poly in selections.values()):
+            rows.append('Constant selections need a length check only.')
         elif not selections and all(len(poly) == 1 for _, poly in totals.values()):
             rows.append('Counts and constant sums need only the number of retained items.')
         elif all(len(terms[src]) <= 1 for src in used):

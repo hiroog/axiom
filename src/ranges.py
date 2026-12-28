@@ -195,6 +195,8 @@ def explain_range(graph):
         method = 'binary search by count' if len(terms) > 1 else 'direct indexing'
         if not terms:
             method = 'empty range'
+        elif len(poly) == 1:
+            method = 'length check only'
         node = graph.values[i]
         value = display(poly, 'x')
         operation = f'nth({node.count}) of {value}' if node.kind == 'nth' else f'{node.kind}({value})'
@@ -230,8 +232,8 @@ def explain_range(graph):
         rows.append(f'%{i}: sum({display(poly, "x")}) = ({display(result, "input")}) / {d}'
                     f' if %{src} is nonempty else 0')
     users = {}
-    for i, (src, _) in selections.items():
-        if progressions[src]:
+    for i, (src, poly) in selections.items():
+        if progressions[src] and len(poly) > 1:
             root = windows[src][0] if src in windows else src
             users.setdefault(root, []).append(f'%{i}')
     for root, consumers in users.items():
@@ -394,7 +396,7 @@ def _windows(graph, arrays):
 
 def _count_windows(windows, totals, selections):
     values_needed = {src for src, poly in totals.values() if len(poly) > 1}
-    values_needed.update(src for src, _ in selections.values())
+    values_needed.update(src for src, poly in selections.values() if len(poly) > 1)
     return windows.keys() - values_needed
 
 
@@ -446,9 +448,6 @@ def _emit_selection(lines, graph, i, src, poly, terms, ranks, windows, points, c
     if not terms:
         lines.append(f'    {error}')
         return
-    root = windows[src][0] if src in windows else src
-    first, jump = ranks[root]
-    offset = f'offset{src}' if src in windows else None
     # A preceding successful selection proves all smaller ranks exist.
     # Keep the first failing operation's message in source order.
     if index > checked.get(src, -1):
@@ -457,6 +456,9 @@ def _emit_selection(lines, graph, i, src, poly, terms, ranks, windows, points, c
     if len(poly) == 1:
         lines.append(f'    v{i} = {poly[0]}')
         return
+    root = windows[src][0] if src in windows else src
+    first, jump = ranks[root]
+    offset = f'offset{src}' if src in windows else None
 
     def at(rank, suffix):
         key = src, rank
@@ -838,8 +840,10 @@ def _range_body(graph, closed, *, scan_maps=None, fused=None):
     slices = summed_sources & windows.keys()
     roots = (selected - windows.keys()) | {windows[i][0] for i in slices}
     sized = roots | selected | (slices - need_end)
-    lookups = (selected - windows.keys()) | {
-        windows[i][0] for i in slices if i in selected or i in need_end}
+    # A constant map still needs the bounds check, but never the element.
+    indexed = {src for src, poly in selections.values() if len(poly) > 1 and progressions[src]}
+    lookups = (indexed - windows.keys()) | {
+        windows[i][0] for i in slices if i in indexed or i in need_end}
     ranks, points, checked = {}, {}, {}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = []

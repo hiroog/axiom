@@ -1,4 +1,4 @@
-"""Reproduce the v0.97 range comparison against v0.96 without changing checkout."""
+"""Reproduce the v0.99 range comparison against v0.98 without changing checkout."""
 import csv
 import io
 import json
@@ -12,7 +12,7 @@ import tracemalloc
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = '676250fb7bb1c5b5213e4041e4565d8c32388daf'
+BASE = '1fa32e57b01bb03fdbec7e7f4b7192788f409f46'
 ROUNDS = 5
 EXAMPLES = ('even_sum', 'above_100', 'multiples_of_six', 'exclude_threes',
             'stepped_sum', 'countdown', 'count_threes', 'max_seven',
@@ -39,6 +39,8 @@ EXTRA = {
                        'let c=ys.count(); let d=zs.nth(0); a+b+c+d'),
     'branch_open': ('let xs=range(0,n).filter(x=>x%3!=0); let ys=xs.filter(x=>x%5!=1); '
                     'let a=ys.max(); let b=xs.min(); let c=ys.sum(); a+b+c'),
+    'constant_min': 'range(0,n).filter(x=>x%3!=0).map(x=>7).min()',
+    'constant_nth': 'range(n,0,-2).filter(x=>x%3!=0).skip(1).take(4).map(x=>x-x+7).nth(2)',
     'nearest': 'range(-100,n).filter(x=>x%3!=0).map(x=>x*x).min()',
 }
 
@@ -103,9 +105,9 @@ def compare(path):
                 samples[version].append(json.loads(raw))
     with path.open('w', encoding='utf8', newline='') as output:
         writer = csv.writer(output, lineterminator='\n')
-        writer.writerow(['case', 'n', 'answer', 'compile096_us', 'compile097_us',
-                         'peak096_bytes', 'peak097_bytes', 'auto096_us', 'auto097_us',
-                         'staged097_us', 'vs096', 'vs_staged'])
+        writer.writerow(['case', 'n', 'answer', 'compile098_us', 'compile099_us',
+                         'peak098_bytes', 'peak099_bytes', 'auto098_us', 'auto099_us',
+                         'staged099_us', 'vs098', 'vs_staged'])
         for i, row in enumerate(samples[0][0]):
             if any(run[i][:3] != row[:3] for runs in samples for run in runs):
                 raise ValueError(f'version mismatch for {row[:2]}')
@@ -119,4 +121,4 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['--worker']:
         measure(sys.argv[2], sys.argv[3]=='0')
     else:
-        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v097.csv')
+        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v099.csv')

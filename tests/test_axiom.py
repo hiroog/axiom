@@ -1,9 +1,27 @@
+import os
+import subprocess
+import sys
 import unittest
 import random
 from pathlib import Path
 from axiom import parse, compile_fn, validate
 
 class CompilerTests(unittest.TestCase):
+    def test_redirected_build_preserves_localized_error(self):
+        root = Path(__file__).resolve().parents[1]
+        for encoding in ('cp932', 'ascii'):
+            with self.subTest(encoding=encoding):
+                code = subprocess.check_output(
+                    [sys.executable, 'axiom.py', 'build', 'examples/smallest.ax'],
+                    cwd=root, env=dict(os.environ, PYTHONIOENCODING=encoding))
+                standalone = {'__name__': 'standalone'}
+                exec(compile(code, 'program.py', 'exec'), standalone)
+                with self.assertRaises(ValueError) as original:
+                    validate([False])
+                with self.assertRaises(ValueError) as generated:
+                    standalone['validate']([False])
+                self.assertEqual(str(original.exception), str(generated.exception))
+
     def test_parser(self):
         src = Path(__file__).resolve().parents[1].joinpath('examples/smallest.ax').read_text()
         self.assertEqual(parse(src), 10)

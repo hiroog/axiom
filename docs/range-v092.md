@@ -29,7 +29,7 @@ min(128, (1000 + 1200 * T) // (30 + 20 * F + 10 * S))
 
 ## 再測定
 
-Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.91（`b977687`）がある v0.92 のルートで次を実行します。
+Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.91（`b977687`）がある v0.92（`214d618`）のルートで次を実行します。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

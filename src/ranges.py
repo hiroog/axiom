@@ -455,14 +455,22 @@ def _emit_selection(lines, graph, i, src, poly, terms, indices):
     lines.append(f'    v{i} = {answer}')
 
 
-def _scan_budget(graph, terms):
+def _scan_budget(graph, terms, poly):
     """Estimated rank-search cost divided by work per scanned item."""
-    kinds = [graph.values[i].kind for i in graph.live()]
-    filters = sum(k in ('clip', 'residue', 'exclude') for k in kinds)
-    slices = sum(k in ('skip', 'take') for k in kinds)
-    # Relative costs calibrated on CPython. These affect speed only.
-    search = 1000 + 1200 * len(terms)
-    per_item = 30 + 20 * filters + 10 * slices
+    # Endpoint evaluation uses the composed polynomial, while the staged
+    # loop executes the original operators even if some terms cancel.
+    degree = len(poly) - 1
+    search = 1000 + (1200 + 80 * (degree - 1)) * len(terms)
+    per_item = 30
+    for i in graph.live():
+        node = graph.values[i]
+        if node.kind in ('clip', 'residue', 'exclude'):
+            per_item += 20
+        elif node.kind in ('skip', 'take'):
+            per_item += 10
+        elif node.kind == 'map':
+            expr = node.stage.polynomial.text
+            per_item += 4 + 12 * expr.count('*') + 8 * (expr.count('+') + expr.count('-'))
     return min(128, search // per_item)
 
 
@@ -489,7 +497,7 @@ def _short_paths(graph, totals, progressions, windows):
     result = graph.values[graph.result]
     if result.kind not in ('sum', 'count') or graph.result not in totals:
         return
-    src, _ = totals[graph.result]
+    src, poly = totals[graph.result]
     terms = progressions[src]
     if not terms:
         return
@@ -506,11 +514,9 @@ def _short_paths(graph, totals, progressions, windows):
         # Filters can only remove items. Even a large skip needs no scan.
         if skip:
             yield source, skip, 'zero'
-        # Counting already has a cheap clamped formula. Only a value sum
-        # over several signed progressions needs expensive rank searches.
-        if (result.kind == 'sum' and len(terms) > 1
-                and not any(graph.values[i].kind == 'map' for i in graph.live())):
-            budget = _scan_budget(graph, terms)
+        # Constant sums and counts already use the cheap length formula.
+        if len(poly) > 1 and len(terms) > 1:
+            budget = _scan_budget(graph, terms, poly)
             if skip < budget:
                 # The reference loop checks exhaustion on the next iteration.
                 if stop is not None and stop <= _guaranteed_matches(source, terms, budget - 1):

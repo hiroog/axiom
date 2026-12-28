@@ -82,9 +82,35 @@ class RangeTests(unittest.TestCase):
         graph = plan('range(-3,n+7,5).sum()')
         self.assertIn('prefix table', '\n'.join(explain_range(graph)))
 
+    def test_map_cost_dispatch(self):
+        src = 'range(0,n).filter(x=>x%3!=0).skip(2).take(250)'
+        for expr, limit in [('2*x+1', 36), ('x*x', 41), ('x*x*x', 37),
+                            ('x*x*x-2*x+1', 29), ('x*x-x*x+x', 29)]:
+            graph = plan(f'{src}.map(x=>{expr}).sum()')
+            self.assertIn(f'auto: source length <= {limit} -> staged', explain_range(graph))
+            fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+            calls = []
+            def tracked_range(*args):
+                calls.append(len(range(*args)))
+                return range(*args)
+            fast.__globals__['range'] = tracked_range
+            for n in (2, 3, limit, limit+1, 1000, 2**31-1):
+                self.assertEqual(fast(n), slow(n), (expr, n))
+            self.assertEqual(calls, [3, limit])
+
+    def test_mapped_bounded_take(self):
+        graph = plan('range(n,-40,-2).filter(x=>x%3!=1).map(x=>x*x-4)'
+                     '.skip(2).map(x=>x*x+1).take(8).sum()')
+        self.assertIn('take satisfied', '\n'.join(explain_range(graph)))
+        fast = compile_fn(graph, 'auto')
+        for n in (-2**31, -37, -26, -7, 0, 41, 2**31-1):
+            xs = [x for x in range(n, max(-40, n-60), -2) if x%3 != 1]
+            self.assertEqual(fast(n), sum((x*x-4)**2+1 for x in xs[2:10]))
+
     def test_adaptive_fallbacks(self):
         src = 'range(0,n).filter(x=>x%3!=0).skip(2)'
-        for body in (src+'.count()', src+'.map(x=>x*x).sum()',
+        for body in (src+'.count()', src+'.map(x=>x*x).count()',
+                     src+'.map(x=>x*x-x*x+3).sum()', 'range(0,n).skip(2).map(x=>x*x).sum()',
                      'range(n,n+10,2).sum()', 'range(0,n).map(x=>x+1).sum()'):
             self.assertNotIn('-> staged', '\n'.join(explain_range(plan(body))))
         graph = plan(f'let xs={src}; let a=xs.count(); let b=xs.nth(0); a+b')

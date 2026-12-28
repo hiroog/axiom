@@ -1,4 +1,4 @@
-"""Reproduce the v0.92 range comparison against v0.91 without changing checkout."""
+"""Reproduce the v0.93 range comparison against v0.92 without changing checkout."""
 import csv
 import io
 import json
@@ -12,11 +12,11 @@ import tracemalloc
 from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = 'b977687f4f3852aa1724bb58d1aa8cbc339b4773'
+BASE = '214d6184fcded77219bc130bf24e8efc2cb99950'
 ROUNDS = 5
 EXAMPLES = ('even_sum', 'above_100', 'multiples_of_six', 'exclude_threes',
             'stepped_sum', 'countdown', 'count_threes', 'max_seven',
-            'nth_seven', 'slice_sevens', 'adaptive_sum')
+            'nth_seven', 'slice_sevens', 'adaptive_sum', 'adaptive_map')
 EXTRA = {
     'window_count': 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1).skip(100).take(50).count()',
     'window_sum': 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1).skip(100).take(50).sum()',
@@ -24,6 +24,9 @@ EXTRA = {
     'scan_one': 'range(0,n).filter(x=>x%3!=0).skip(2).take(250).sum()',
     'scan_two': 'range(0,n).filter(x=>x%3!=0).filter(x=>x%5!=0).skip(2).take(250).sum()',
     'scan_repeat': 'range(0,n).filter(x=>x%3!=0).filter(x=>x%3!=0).skip(2).take(250).sum()',
+    'map_affine': 'range(0,n).filter(x=>x%3!=0).skip(2).take(250).map(x=>2*x+1).sum()',
+    'map_square': 'range(0,n).filter(x=>x%3!=0).skip(2).take(250).map(x=>x*x).sum()',
+    'map_early': 'range(0,n).filter(x=>x%3!=0).map(x=>x*x-4).skip(2).map(x=>x*x+1).take(8).sum()',
     'nearest': 'range(-100,n).filter(x=>x%3!=0).map(x=>x*x).min()',
 }
 
@@ -49,6 +52,8 @@ def measure(folder, baseline):
         inputs = (707 if name == 'nth_seven' else 10, 1000, 1000000)
         if name in ('adaptive_sum', 'short_count'):
             inputs = (2, 3, 10, 16, 32, 33, 1000, 1000000)
+        elif name == 'adaptive_map' or name.startswith('map_'):
+            inputs = (10, 24, 29, 30, 36, 37, 41, 42, 1000, 1000000)
         elif name.startswith('scan_'):
             inputs = (33, 37, 38, 48, 49, 64, 65, 1000, 1000000)
         elif name == 'stepped_sum':
@@ -82,9 +87,9 @@ def compare(path):
                 samples[version].append(json.loads(raw))
     with path.open('w', encoding='utf8', newline='') as output:
         writer = csv.writer(output, lineterminator='\n')
-        writer.writerow(['case', 'n', 'answer', 'compile091_us', 'compile092_us',
-                         'peak091_bytes', 'peak092_bytes', 'auto091_us', 'auto092_us',
-                         'staged092_us', 'vs091', 'vs_staged'])
+        writer.writerow(['case', 'n', 'answer', 'compile092_us', 'compile093_us',
+                         'peak092_bytes', 'peak093_bytes', 'auto092_us', 'auto093_us',
+                         'staged093_us', 'vs092', 'vs_staged'])
         for i, row in enumerate(samples[0][0]):
             if any(run[i][:3] != row[:3] for runs in samples for run in runs):
                 raise ValueError(f'version mismatch for {row[:2]}')
@@ -98,4 +103,4 @@ if __name__ == '__main__':
     if sys.argv[1:2] == ['--worker']:
         measure(sys.argv[2], sys.argv[3]=='0')
     else:
-        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v092.csv')
+        compare(Path(sys.argv[1]) if len(sys.argv)>1 else ROOT/'benchmarks/results/range_v093.csv')

@@ -1,4 +1,4 @@
-# Axiom 0.89 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.90 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -7,6 +7,17 @@
 Python版は Python 3.10 以降の標準ライブラリで動きます。ネイティブビルドには cc、スカラー整数のネイティブ版にはさらに GMP が必要です。リポジトリのルートで実行します。環境に応じて python を python3 または py に読み替えてください。
 
 [設計構想](docs/Axiom.md) ・ [サンプル](examples/smallest.ax) ・ [実測結果](benchmarks/results/results.csv)
+
+## 整数範囲から始める
+
+Python 版では、`range` の要素を配列に展開せずに集計できます。[範囲式の仕様](docs/ranges.md) と [v0.90 の性能比較](docs/range-v090.md) に、最適化の条件と小さい入力でのコストをまとめました。
+
+| やりたいこと | サンプル |
+| --- | --- |
+| 条件に合う整数を合計する | [偶数](examples/even_sum.ax) ・ [3の倍数を除外](examples/exclude_threes.ax) |
+| 刻み幅や順序を変える | [正の刻み](examples/stepped_sum.ax) ・ [降順](examples/countdown.ax) |
+| 件数や最大値を求める | [count](examples/count_threes.ax) ・ [max](examples/max_seven.ax) |
+| 指定位置の値や部分範囲を取り出す | [nth](examples/nth_seven.ax) ・ [skip と take](examples/slice_sevens.ax) |
 
 ## 最初の実行とテスト
 

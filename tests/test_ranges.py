@@ -18,6 +18,29 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_slice_length_without_rank_search(self):
+        src = 'range(n,0,-2).filter(x=>x%3!=0).filter(x=>x%5!=1)'
+        for suffix in ('.skip(100).take(50).count()', '.map(x=>4).skip(3).sum()'):
+            graph = plan(src + suffix)
+            self.assertIn('clamped count', '\n'.join(explain_range(graph)))
+            tree = ast.parse(lower_range(graph, 'auto'))
+            self.assertFalse(any(isinstance(t, ast.While) for t in ast.walk(tree)))
+            fast, reference = (compile_fn(graph, m) for m in ('auto', 'staged'))
+            for n in (-10, 0, 8, 375, 501, 900):
+                self.assertEqual(fast(n), reference(n))
+        self.assertEqual(compile_fn(plan(src+'.skip(100).take(50).count()'), 'auto')(10**9), 50)
+
+    def test_shared_window_rank_bounds(self):
+        for step in (-6, -1, 1, 5):
+            a, b = (-700, 800) if step > 0 else (800, -700)
+            src = f'range(n{a:+d},n{b:+d},{step}).filter(x=>x%4!=1).filter(x=>x%7!=3)'
+            graph = plan(f'let xs={src}.skip(79).take(60); '
+                         'let a=xs.sum(); let b=xs.count(); let c=xs.nth(2); a+b+c')
+            fn = compile_fn(graph, 'auto')
+            for n in (-2**31, -71, 0, 28, 2**31-1):
+                xs = [x for x in range(n+a, n+b, step) if x%4 != 1 and x%7 != 3][79:139]
+                self.assertEqual(fn(n), sum(xs)+len(xs)+xs[2])
+
     def test_slice_sevens(self):
         graph = parse((ROOT/'examples/slice_sevens.ax').read_text())
         self.assertIn('ranks [100, 150)', '\n'.join(explain_range(graph)))

@@ -18,6 +18,60 @@ def plan(body):
 
 
 class RangeTests(unittest.TestCase):
+    def test_nth_multiple_and_boundaries(self):
+        graph = parse((ROOT/'examples/nth_seven.ax').read_text())
+        self.assertIn('nth(100)', explain_range(graph)[0])
+        for mode in ('auto', 'discover', 'staged'):
+            fn = compile_fn(graph, mode)
+            for n in (-1, 0, 7, 706):
+                with self.assertRaisesRegex(ValueError, 'out of range'):
+                    fn(n)
+            self.assertEqual(fn(707), 707)
+            self.assertEqual(fn(10**9), 707)
+        tree = ast.parse(lower_range(graph, 'auto'))
+        self.assertFalse(any(isinstance(t, (ast.For, ast.While, ast.comprehension))
+                             for t in ast.walk(tree)))
+
+    def test_nth_filtered_order_and_maps(self):
+        for step in (-5, -2, 1, 4):
+            stop = -35 if step < 0 else 35
+            for rank in (0, 1, 4, 12):
+                g = plan(f'range(n,{stop},{step}).filter(x=>x%3!=1).filter(x=>x%5!=0)'
+                         f'.filter(x=>x>=-25).map(x=>x*x*x-5*x).nth({rank})')
+                for mode in ('auto', 'staged', 'discover'):
+                    fn = compile_fn(g, mode)
+                    for n in range(-37, 38, 3):
+                        xs = [x**3-5*x for x in range(n, stop, step)
+                              if x%3 != 1 and x%5 != 0 and x >= -25]
+                        if rank < len(xs):
+                            self.assertEqual(fn(n), xs[rank], (n, step, rank))
+                        else:
+                            with self.assertRaisesRegex(ValueError, 'out of range'):
+                                fn(n)
+
+    def test_nth_shared_and_descending(self):
+        g = plan('let xs=range(n,0,-3).filter(x=>x%2==0).map(x=>0-x); '
+                 'let a=xs.nth(0); let b=xs.nth(1); let c=xs.count(); a-b+c')
+        for mode in ('auto', 'staged'):
+            fn = compile_fn(g, mode)
+            for n in range(12, 50):
+                xs = [-x for x in range(n, 0, -3) if x%2 == 0]
+                self.assertEqual(fn(n), xs[0]-xs[1]+len(xs))
+
+    def test_nth_large_rank_and_invalid_index(self):
+        g = plan('range(-2147483648,n).nth(2147483647)')
+        self.assertEqual(compile_fn(g, 'auto')(0), -1)
+        for expr in ('range(1,n).filter(x=>x%2==0).filter(x=>x%2!=0).nth(0)',
+                     'range(1,n).map(x=>4).nth(10)'):
+            for mode in ('auto', 'staged'):
+                with self.assertRaisesRegex(ValueError, 'out of range'):
+                    compile_fn(plan(expr), mode)(10)
+        for index in ('', 'n', '-1', '1,2', '2147483648'):
+            with self.assertRaises(ValueError):
+                plan(f'range(0,n).nth({index})')
+        with self.assertRaises(ValueError):
+            parse('fn f(xs:[i32]){xs.nth(0)}')
+
     def test_largest_multiple_no_loop(self):
         graph = parse((ROOT/'examples/max_seven.ax').read_text())
         for mode in ('auto', 'discover'):

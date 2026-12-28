@@ -125,7 +125,7 @@ def _analyze(graph):
     # A pure map changes values but never the number of elements. Compose
     # polynomials only along paths that depend on the element values.
     needed = {graph.values[i].inputs[0] for i in live
-              if graph.values[i].kind in ('sum', 'min', 'max')}
+              if graph.values[i].kind in ('sum', 'min', 'max', 'nth')}
     for i in reversed(range(len(graph.values))):
         if i in needed and graph.values[i].kind == 'map':
             needed.add(graph.values[i].inputs[0])
@@ -169,12 +169,15 @@ def shifted_sum(q, bounds):
 def explain_range(graph):
     arrays, totals, progressions = _analyze(graph)
     rows = []
-    for i, (src, poly) in _extrema(graph, arrays).items():
+    for i, (src, poly) in _selections(graph, arrays).items():
         terms = progressions[src]
         method = 'binary search by count' if len(terms) > 1 else 'direct indexing'
         if not terms:
             method = 'empty range'
-        rows.append(f'%{i}: {graph.values[i].kind}({display(poly, "x")}) in %{src} ({method})')
+        node = graph.values[i]
+        value = display(poly, 'x')
+        operation = f'nth({node.count}) of {value}' if node.kind == 'nth' else f'{node.kind}({value})'
+        rows.append(f'%{i}: {operation} in %{src} ({method})')
     for i, (src, poly) in totals.items():
         source = graph.values[src]
         if not progressions[src]:
@@ -260,21 +263,25 @@ def _emit_indices(lines, label, seq, base, need_end):
     return period
 
 
-def _extrema(graph, arrays):
+def _selections(graph, arrays):
     result = {}
     live = graph.live()
     for i, node in enumerate(graph.values):
-        if i in live and node.kind in ('min', 'max'):
+        if i in live and node.kind in ('min', 'max', 'nth'):
             src, poly = arrays[node.inputs[0]]
-            if len(poly) > 3:
+            if node.kind != 'nth' and len(poly) > 3:
                 raise ValueError('min/max above degree 2 require staged mode')
             result[i] = src, poly
     return result
 
 
-def _emit_extreme(lines, i, kind, src, poly, terms, indices):
+def _emit_selection(lines, graph, i, src, poly, terms, indices):
     """Select by zero-based rank in the filtered set, before applying the map."""
-    error = f"raise ValueError('{kind}() on empty range')"
+    node = graph.values[i]
+    kind = node.kind
+    index = node.count if kind == 'nth' else 0
+    reason = f'nth({index}) out of range' if kind == 'nth' else f'{kind}() on empty range'
+    error = f"raise ValueError('{reason}')"
     if not terms:
         lines.append(f'    {error}')
         return
@@ -286,7 +293,7 @@ def _emit_extreme(lines, i, kind, src, poly, terms, indices):
         counts.append(f'({weight} * n{label})')
         prefixes.append(f'({weight} * min(n{label}, max(0, (x - {first}) // {jump} + 1)))')
     lines.append(f'    size{i} = ' + ' + '.join(counts))
-    lines.append(f'    if not size{i}: {error}')
+    lines.append(f'    if size{i} <= {index}: {error}')
     if len(poly) == 1:
         lines.append(f'    v{i} = {poly[0]}')
         return
@@ -308,14 +315,19 @@ def _emit_extreme(lines, i, kind, src, poly, terms, indices):
 
     def at(rank, suffix):
         x = f'select{i}({rank})' if len(terms) > 1 else f'({first} + ({rank}) * {jump})'
-        if len(poly) == 3:
+        if len(poly) >= 3:
             name = f'point{i}_{suffix}'
             lines.append(f'    {name} = {x}')
             x = name
         return horner(poly, x)
 
     low, high = '0', f'size{i} - 1'
-    if len(poly) == 2:
+    if kind == 'nth':
+        # Selection works in ascending x, while nth follows the input order.
+        base = graph.values[next(iter(terms)).base]
+        rank = str(index) if base.stride > 0 else f'size{i} - 1 - {index}'
+        answer = at(rank, 'nth')
+    elif len(poly) == 2:
         answer = at(high if (kind == 'max') == (poly[1] > 0) else low, 'end')
     else:
         # For an interior extremum, check the neighbors of the vertex.
@@ -330,7 +342,7 @@ def _emit_extreme(lines, i, kind, src, poly, terms, indices):
 
 
 def lower_range(graph, mode):
-    closed = graph.strategy(mode) in ('closed-form', 'exact', 'range-extrema')
+    closed = graph.strategy(mode) in ('closed-form', 'exact', 'range-extrema', 'range-index')
     trees = {}
     if closed:
         graph, trees, _ = scalar_lowering(graph)
@@ -340,9 +352,9 @@ def lower_range(graph, mode):
             return 'def main(data):\n    return ' + horner(affine, 'data')
     live = graph.live()
     arrays, totals, progressions = _analyze(graph) if closed else ({}, {}, {})
-    extrema = _extrema(graph, arrays) if closed else {}
+    selections = _selections(graph, arrays) if closed else {}
     summed_sources = {src for src, _ in totals.values() if progressions[src]}
-    summed_sources.update(src for src, _ in extrema.values() if progressions[src])
+    summed_sources.update(src for src, _ in selections.values() if progressions[src])
     need_end = {src for src, poly in totals.values() if len(poly) > 1}
     bases = {seq.base for src in summed_sources for seq in progressions[src]}
     lines = ['def main(data):']
@@ -405,10 +417,10 @@ def lower_range(graph, mode):
                 # The descending interval (stop, start] becomes [stop+1, start+1).
                 lo, hi = f'({hi} + 1)', f'({lo} + 1)'
             lines.extend([f'    lo{i} = {lo}', f'    hi{i} = {hi}'])
-        elif i in extrema:
-            src, poly = extrema[i]
-            _emit_extreme(lines, i, node.kind, src, poly, progressions[src], indices)
-        elif node.kind in ('sum', 'count', 'min', 'max') and not closed:
+        elif i in selections:
+            src, poly = selections[i]
+            _emit_selection(lines, graph, i, src, poly, progressions[src], indices)
+        elif node.kind in ('sum', 'count', 'min', 'max', 'nth') and not closed:
             # Keep the original arithmetic and stage order for comparison.
             cursor = node.inputs[0]
             steps = []
@@ -424,10 +436,14 @@ def lower_range(graph, mode):
                 cursor = step.inputs[0]
             stride = graph.values[cursor].stride
             extreme = node.kind in ('min', 'max')
-            initial = 'None' if extreme else '0'
+            initial = 'None' if extreme else str(node.count) if node.kind == 'nth' else '0'
             lines.extend([f'    v{i} = {initial}', f'    for x in range(lo{cursor}, hi{cursor}, {stride}):'])
             lines.extend(reversed(steps))
-            if extreme:
+            if node.kind == 'nth':
+                lines.extend([f'        if v{i} == 0:', f'            v{i} = x',
+                              '            break', f'        v{i} -= 1', '    else:',
+                              f"        raise ValueError('nth({node.count}) out of range')"])
+            elif extreme:
                 lines.append(f'        v{i} = x if v{i} is None else {node.kind}(v{i}, x)')
                 lines.append(f"    if v{i} is None: raise ValueError('{node.kind}() on empty range')")
             else:
@@ -459,7 +475,8 @@ def benchmark(graph, compile_fn):
     reference = compile_fn(graph, 'staged')
     bounds = [(node.bounds, node.stride) for i, node in enumerate(graph.values)
               if node.kind == 'range' and i in graph.live()]
-    print('input,staged_us,' + ('extrema_us' if graph.strategy('auto') == 'range-extrema' else 'closed_form_us'))
+    column = {'range-extrema': 'extrema_us', 'range-index': 'index_us'}
+    print('input,staged_us,' + column.get(graph.strategy('auto'), 'closed_form_us'))
     for n in (10, 1000, 100000, 1000000):
         # Avoid surprise billion-element loops for custom endpoints.
         work = 0
@@ -472,13 +489,15 @@ def benchmark(graph, compile_fn):
         try:
             result = fast(n)
         except ValueError as error:
-            if str(error) not in ('min() on empty range', 'max() on empty range'):
+            missing = str(error).startswith('nth(') and str(error).endswith(' out of range')
+            if not missing and str(error) not in ('min() on empty range', 'max() on empty range'):
                 raise
             try:
                 reference(n)
             except ValueError as other:
                 if str(error) == str(other):
-                    print(f'{n},empty,empty')
+                    status = 'out_of_range' if missing else 'empty'
+                    print(f'{n},{status},{status}')
                     continue
             raise RuntimeError('range aggregation mismatch') from error
         if result != reference(n):

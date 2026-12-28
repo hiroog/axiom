@@ -1,4 +1,4 @@
-# Axiom 0.87 ｜ 配列処理を最適化するコンパイラ
+# Axiom 0.88 ｜ 配列処理を最適化するコンパイラ
 
 **人が計算の目的と守るべき条件を書く。Axiomはその意味を保ちながら、必要な計算そのものを減らす。**
 
@@ -309,6 +309,24 @@ python axiom.py bench examples/polynomial.ax
 ```
 
 二乗和の結果は385。整数多項式の係数から和の式を導き、実行前に差の恒等式を検査します。例、数式、制限は [多項式の和](docs/polynomials.md) にまとめています。
+
+## 指定位置の整数を取り出す（Python版）
+
+v0.88 の `nth(index)` は絞り込み後の先頭を0として数えます。次の例では7の倍数の101番目、つまり707を取り出します。
+
+```axiom
+fn nth_seven(n: i32) -> int {
+    range(1, n + 1).filter(x => x % 7 == 0).nth(100)
+}
+```
+
+```sh
+echo 1000000000 | python axiom.py run examples/nth_seven.ax
+python axiom.py check examples/nth_seven.ax --ir
+python axiom.py bench examples/nth_seven.ax
+```
+
+n が706以下の場合は範囲外エラーです。[逆順・除外条件の扱いと測定結果](docs/ranges.md#指定位置の値を取得する)
 
 ## 範囲の最小値と最大値（Python版）
 

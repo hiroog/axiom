@@ -32,6 +32,7 @@ STAGE = re.compile(r"""
 TRACE = re.compile(r'\.\s*trace\s*\(\s*\)\s*', re.ASCII)
 END = re.compile(r'\.\s*sum\s*\(\s*\)\s*', re.ASCII)
 RANGE_END = re.compile(r'\.\s*(count|min|max)\s*\(\s*\)\s*', re.ASCII)
+NTH = re.compile(r'\.\s*nth\s*\(\s*(-?[0-9]+)\s*\)\s*', re.ASCII)
 COMPARISONS = {'>', '>=', '<', '<=', '==', '!='}
 ARITHMETIC = {'+', '-', '*'}
 
@@ -162,6 +163,8 @@ class Graph:
                 raise ValueError('range aggregations support auto or staged')
             if mode == 'staged':
                 return 'staged'
+            if any(self.values[i].kind == 'nth' for i in self.live()):
+                return 'range-index'
             if any(v.kind in ('min', 'max') for v in self.values):
                 return 'range-extrema'
             return 'closed-form'
@@ -202,7 +205,7 @@ class Graph:
                 args.append(node.stage.polynomial.text)
             elif node.stage and node.stage.op:
                 args.append(f'x {node.stage.op} {node.stage.value}')
-            if node.kind in ('take', 'histogram'):
+            if node.kind in ('take', 'histogram', 'nth'):
                 args.append(str(node.count))
             label = ', '.join(labels[i])
             note = ' !io' if node.kind == 'trace' else ''
@@ -629,6 +632,11 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
                 current = append(Value('sum', 'int', (current,)))
             elif scalar and (match := RANGE_END.match(source, pos)):
                 current = append(Value(match[1], 'int', (current,)))
+            elif scalar and (match := NTH.match(source, pos)):
+                digits = match[1].lstrip('0') or '0'
+                if len(digits) > 10 or not 0 <= int(digits) < 2**31:
+                    raise ValueError('nth index must be in 0..2147483647')
+                current = append(Value('nth', 'int', (current,), count=int(digits)))
             elif match := TAKE.match(source, pos):
                 digits = match[1].lstrip('0') or '0'
                 if len(digits) > 10 or int(digits) >= 2**31:
@@ -807,7 +815,7 @@ def parse_body(source, header, tokens, entry, multi, build, charge, priority, bo
         current = append(Value('collect', result, (current,)))
     if (entry or scalar) and result != 'int' and nodes[current].kind not in ('take', 'collect', 'histogram'):
         if scalar:
-            raise ValueError('expected a final sum(), count(), min() or max()')
+            raise ValueError('expected sum(), count(), min(), max() or nth(index)')
         raise ValueError('expected a final sum() or sort().take(k)')
     declared = header.result
     if declared and declared != result:

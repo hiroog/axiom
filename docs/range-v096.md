@@ -31,7 +31,7 @@ min(128, (1000 + 1200 * T) // (40 + 15 * A + 20 * F + M))
 
 ## 再測定
 
-Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.95（`15f72d8`）を含む v0.96 のルートから実行できます。
+Windows の CPython 3.12.16 で測定しました。Git 履歴に v0.95（`15f72d8`）を含む v0.96（`676250f`）のルートから実行できます。
 
 ```sh
 python benchmarks/bench_range_suite.py comparison.csv

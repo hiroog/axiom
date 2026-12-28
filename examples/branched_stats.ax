@@ -1,0 +1,10 @@
+fn branched_stats(n: i32) -> int {
+    let xs = range(0,n).filter(x=>x%3!=0);
+    let ys = xs.filter(x=>x%5!=1).skip(1).take(4);
+    let zs = xs.filter(x=>x%7!=2).take(6);
+    let a = ys.sum();
+    let b = zs.count();
+    let c = ys.max();
+    let d = zs.nth(1);
+    a + b + c + d
+}

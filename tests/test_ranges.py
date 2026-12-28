@@ -95,13 +95,73 @@ class RangeTests(unittest.TestCase):
                          'let c=zs.nth(2); let d=xs.count(); let e=xs.max(); '
                          'let f=zs.count(); a+b+c+d+e+f')
             self.assertEqual(lower_range(graph, 'auto').count('def select'), 1)
-            self.assertNotIn('fused loop', '\n'.join(explain_range(graph)))
+            self.assertIn('3 branches, position counters = 1', '\n'.join(explain_range(graph)))
             fn = compile_fn(graph, 'auto')
             for n in range(-70, 71, 5):
                 xs = [x for x in range(n,stop,step) if x%5 != 2]
                 ys, zs = xs[3:17], xs[6:15]
                 self.assertEqual(fn(n), min(x*x-6*x for x in ys)-min(ys)+zs[2]
                                  +len(xs)+max(xs)+len(zs))
+
+    def test_branched_filter_and_early_stop(self):
+        graph = parse((ROOT/'examples/branched_stats.ax').read_text())
+        code = lower_range(graph, 'auto')
+        self.assertIn('bounded -> fused loop', '\n'.join(explain_range(graph)))
+        self.assertEqual(code.count('for x in range'), 1)
+        self.assertEqual(code.count('x % 3'), 1)
+        self.assertEqual(lower_range(graph, 'staged').count('for x in range'), 4)
+        fn = compile_fn(graph, 'auto')
+        visited = []
+        def tracked_range(*args):
+            for x in range(*args):
+                self.assertLess(x, 40)
+                visited.append(x)
+                yield x
+        fn.__globals__['range'] = tracked_range
+        self.assertEqual(fn(2**31-1), 42)
+        self.assertEqual(visited, list(range(11)))
+        for n in range(5, 20):
+            xs = [x for x in range(n) if x%3]
+            ys = [x for x in xs if x%5 != 1][1:5]
+            zs = [x for x in xs if x%7 != 2][:6]
+            self.assertEqual(fn(n), sum(ys)+len(zs)+max(ys)+zs[1])
+
+    def test_branch_error_order(self):
+        graph = plan('let xs=range(0,n).filter(x=>x%3!=0); let ys=xs.take(2); '
+                     'let zs=xs.skip(4).take(1); let a=ys.count(); let b=zs.min(); '
+                     'let c=ys.nth(3); a+b+c')
+        fn = compile_fn(graph, 'auto')
+        with self.assertRaisesRegex(ValueError, r'min\(\) on empty range'):
+            fn(3)
+        with self.assertRaisesRegex(ValueError, r'nth\(3\) out of range'):
+            fn(100)
+
+    def test_branch_open_dispatch(self):
+        graph = plan('let xs=range(0,n).filter(x=>x%3!=0); let ys=xs.filter(x=>x%5!=1); '
+                     'let a=ys.max(); let b=xs.min(); let c=ys.sum(); a+b+c')
+        self.assertIn('source length <= 25 -> fused loop', '\n'.join(explain_range(graph)))
+        fast, slow = (compile_fn(graph, mode) for mode in ('auto', 'staged'))
+        calls = []
+        def tracked_range(*args):
+            calls.append(len(range(*args)))
+            return range(*args)
+        fast.__globals__['range'] = tracked_range
+        for n in (10, 25, 26, 38, 1000):
+            self.assertEqual(fast(n), slow(n))
+        self.assertEqual(calls, [10, 25])
+
+    def test_branch_descending_unbounded_and_empty(self):
+        graph = plan('let xs=range(n,-10,-3); let ys=xs.filter(x=>x>=0).take(2); '
+                     'let zs=xs.filter(x=>x%4!=2).skip(1); let a=ys.map(x=>x*x).sum(); '
+                     'let b=zs.count(); let c=xs.take(0).count(); a+b+c')
+        self.assertIn('fused loop', '\n'.join(explain_range(graph)))
+        fast = compile_fn(graph, 'auto')
+        for n in range(-20, 120):
+            xs = range(n,-10,-3)
+            self.assertEqual(fast(n), sum(x*x for x in [x for x in xs if x>=0][:2])
+                             + len([x for x in xs if x%4 != 2][1:]))
+        other = plan('let a=range(0,n).take(2).sum(); let b=range(n,0,-1).take(2).sum(); a+b')
+        self.assertNotIn('fused loop', '\n'.join(explain_range(other)))
 
     def test_shared_checks_preserve_error_order(self):
         g = plan('let xs=range(0,n).filter(x=>x%3!=0); let a=xs.max(); '

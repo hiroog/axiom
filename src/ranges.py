@@ -184,6 +184,9 @@ def explain_range(graph):
         when = 'bounded' if fusion.test is None else f'source length <= {fusion.limit}'
         rows.append(f'auto: {when} -> fused loop for ' +
                     ', '.join(f'%{i}' for i in fusion.ops))
+        if fusion.branches:
+            roots = {root for root, _, _ in fusion.branches.values()}
+            rows.append(f'auto: {len(fusion.branches)} branches, position counters = {len(roots)}')
         if fusion.test is None:
             # No rank lookup is emitted when the loop is always bounded.
             return rows
@@ -592,6 +595,40 @@ class _Fusion:
     ops: dict
     limit: int
     test: str | None
+    branches: dict | None = None
+
+
+def _branch_plan(graph, ops, progressions, windows):
+    branches = {src: windows.get(src, (src, 0, None)) for src, _ in ops.values()}
+    if any(not progressions[src] for src in branches):
+        return None
+    bases = {next(iter(progressions[src])).base for src in branches}
+    if len(bases) != 1:
+        return None
+    source = graph.values[next(iter(bases))]
+    # Keep the formula path for large inputs unless every branch has
+    # a proven stopping point. Price each distinct map within its branch.
+    transforms = {(src, poly) for i, (src, poly) in ops.items()
+                  if graph.values[i].kind != 'count' and poly != X}
+    work = 40 + 30 * len(branches) + 15 * len(ops)
+    work += sum(_map_cost(horner(poly, 'x')) for _, poly in transforms)
+    work += 20 * sum(graph.values[i].kind in ('clip', 'residue', 'exclude')
+                     for i in graph.live())
+    # Unsliced sources avoid the two rank lookups for slice boundaries.
+    search = sum((1200 if src in windows else 800) * len(progressions[src])
+                 if len(progressions[src]) > 1 else 400 for src in branches)
+    limit = min(128, search // work)
+    if not limit:
+        return None
+    if all(stop is not None and stop <= _guaranteed_matches(source, progressions[src], limit)
+           for src, (_, _, stop) in branches.items()):
+        return _Fusion(ops, limit, None, branches)
+    start, end = source.bounds
+    if start.dynamic == end.dynamic:
+        if len(range(start.offset, end.offset, source.stride)) <= limit:
+            return _Fusion(ops, limit, None, branches)
+        return None
+    return _Fusion(ops, limit, _length_test(source, limit), branches)
 
 
 def _fusion_plan(graph, arrays, progressions, windows):
@@ -601,8 +638,10 @@ def _fusion_plan(graph, arrays, progressions, windows):
     live = graph.live()
     ops = {i: arrays[node.inputs[0]] for i, node in enumerate(graph.values)
            if i in live and node.kind in ('sum', 'count', 'min', 'max', 'nth')}
-    if len(ops) < 2 or len({src for src, _ in ops.values()}) != 1:
+    if len(ops) < 2:
         return None
+    if len({src for src, _ in ops.values()}) > 1:
+        return _branch_plan(graph, ops, progressions, windows)
     src = next(iter(ops.values()))[0]
     terms = progressions[src]
     # Direct indexing and arithmetic sums usually beat a scan on their own.
@@ -640,37 +679,103 @@ def _emit_fused_loop(lines, graph, ops, cursor, steps, limits):
     if limits:
         lines.append('        if ' + ' or '.join(f'{c} == 0' for c in limits) + ': break')
     lines.extend(reversed(steps))
+    checks = _emit_updates(lines, graph, ops, 'seen', '        ')
+    lines.append('        seen += 1')
+    lines.extend(checks.values())
+
+
+def _emit_updates(lines, graph, ops, seen, pad):
+    """Emit one group's updates and return its post-loop checks by IR index."""
     values = {X: 'x'}
-    checks = []
+    checks = {}
     checked = -1
     for i, (_, poly) in ops.items():
         node = graph.values[i]
         kind = node.kind
         if kind == 'count':
-            checks.append(f'    v{i} = seen')
+            checks[i] = f'    v{i} = {seen}'
             continue
         if poly not in values:
             values[poly] = f'mapped{i}'
-            lines.append(f'        mapped{i} = {horner(poly, "x")}')
+            lines.append(f'{pad}mapped{i} = {horner(poly, "x")}')
         value = values[poly]
         if kind == 'sum':
-            lines.append(f'        v{i} += {value}')
+            lines.append(f'{pad}v{i} += {value}')
             continue
         if kind == 'nth':
             index = node.count
-            lines.append(f'        if seen == {index}: v{i} = {value}')
+            lines.append(f'{pad}if {seen} == {index}: v{i} = {value}')
             reason = f'nth({index}) out of range'
         else:
             index = 0
             op = '<' if kind == 'min' else '>'
-            lines.append(f'        if not seen or {value} {op} v{i}: v{i} = {value}')
+            lines.append(f'{pad}if not {seen} or {value} {op} v{i}: v{i} = {value}')
             reason = f'{kind}() on empty range'
         # Check in source order, after the loop has established the length.
         if index > checked:
-            checks.append(f"    if seen <= {index}: raise ValueError('{reason}')")
+            checks[i] = f"    if {seen} <= {index}: raise ValueError('{reason}')"
             checked = index
-    lines.append('        seen += 1')
-    lines.extend(checks)
+    return checks
+
+
+def _emit_branches(lines, graph, fusion):
+    """Share filter nodes and count matches before applying each slice."""
+    groups = {}
+    for i, (src, poly) in fusion.ops.items():
+        groups.setdefault(src, {})[i] = src, poly
+        if graph.values[i].kind == 'sum':
+            lines.append(f'    v{i} = 0')
+    filters = set()
+    roots = {}
+    for src, (root, _, _) in fusion.branches.items():
+        roots.setdefault(root, []).append(src)
+        cursor = root
+        while graph.values[cursor].kind != 'range':
+            filters.add(cursor)
+            cursor = graph.values[cursor].inputs[0]
+        lines.append(f'    seen{src} = 0')
+    base = cursor  # All paths end at the same range, checked by _branch_plan.
+    for root, sources in roots.items():
+        if sources != [root]:
+            lines.append(f'    pos{root} = 0')
+    lines.append(f'    for x in range(lo{base}, hi{base}, {graph.values[base].stride}):')
+    for i in sorted(filters):
+        node = graph.values[i]
+        parent = node.inputs[0]
+        prefix = '' if parent == base else f'match{parent} and '
+        if node.kind == 'clip':
+            predicate = f'x {node.stage.op} {node.stage.value}'
+        else:
+            op = '!=' if node.kind == 'exclude' else '=='
+            predicate = f'x % {node.count} {op} {node.integer}'
+        lines.append(f'        match{i} = {prefix}{predicate}')
+
+    checks = {}
+    done = []
+    for root, sources in roots.items():
+        pad = '        '
+        if root != base:
+            lines.append(f'        if match{root}:')
+            pad += '    '
+        for src in sources:
+            _, start, stop = fusion.branches[src]
+            if src == root:
+                checks.update(_emit_updates(lines, graph, groups[src], f'seen{src}', pad))
+                lines.append(f'{pad}seen{src} += 1')
+                continue
+            guard = f'{start} <= pos{root}'
+            if stop is not None:
+                guard += f' < {stop}'
+                done.append(f'pos{root} >= {stop}')
+            lines.append(f'{pad}if {guard}:')
+            checks.update(_emit_updates(lines, graph, groups[src], f'seen{src}', pad + '    '))
+            lines.append(f'{pad}    seen{src} += 1')
+        if sources != [root]:
+            lines.append(f'{pad}pos{root} += 1')
+    if len(done) == len(groups):
+        lines.append('        if ' + ' and '.join(done) + ': break')
+    # Groups can interleave in the source. The earliest failing operation wins.
+    lines.extend(checks[i] for i in sorted(checks))
 
 
 def _emit_short_paths(lines, graph, paths):
@@ -728,7 +833,7 @@ def _range_body(graph, closed, *, scan_maps=None, fused=None):
     lines = []
     fusion = _fusion_plan(graph, arrays, progressions, windows)
     if fusion:
-        body = _range_body(graph, False, fused=fusion.ops)
+        body = _range_body(graph, False, fused=fusion)
         if fusion.test is None:
             return body
         lines.append(f'    if {fusion.test}:')
@@ -801,7 +906,10 @@ def _range_body(graph, closed, *, scan_maps=None, fused=None):
             _emit_selection(lines, graph, i, src, poly, progressions[src],
                             ranks, windows, points, checked)
         elif node.kind in ('sum', 'count', 'min', 'max', 'nth') and not closed:
-            if fused and i != next(iter(fused)):
+            if fused and i != next(iter(fused.ops)):
+                continue
+            if fused and fused.branches:
+                _emit_branches(lines, graph, fused)
                 continue
             # Explicit staged mode retains the original arithmetic and order.
             cursor = node.inputs[0]
@@ -826,7 +934,7 @@ def _range_body(graph, closed, *, scan_maps=None, fused=None):
                     steps.append('        x = ' + step.stage.polynomial.text)
                 cursor = step.inputs[0]
             if fused:
-                _emit_fused_loop(lines, graph, fused, cursor, steps, limits)
+                _emit_fused_loop(lines, graph, fused.ops, cursor, steps, limits)
                 continue
             stride = graph.values[cursor].stride
             extreme = node.kind in ('min', 'max')
